@@ -85,9 +85,57 @@ jobs:
           BUILD_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           BUILD_COMMIT_HASH: ${{ github.sha }}
           BUILD_ABI: ${{ steps.meta.outputs.abi }}
-          SIGN_KEY_FILE: ${{ steps.keystore.outputs.has_keystore == 'true' && 'keystore.jks' || '' }}
+          SIGN_KEY_FILE: ${{ steps.keystore.outputs.has_keystore == 'true' && format('{0}/keystore.jks', github.workspace) || '' }}
           SIGN_KEY_PWD: ${{ secrets.SIGN_KEY_PWD }}
           SIGN_KEY_ALIAS: ${{ secrets.SIGN_KEY_ALIAS }}
+
+      - name: Verify and collect app APKs
+        id: apks
+        shell: bash
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/release/*.apk)
+          if [ ${#apks[@]} -eq 0 ]; then
+            echo "No release APKs found!" >&2
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do
+            echo "Found APK: $apk"
+            if [ "${{ steps.keystore.outputs.has_keystore }}" = "true" ]; then
+              if [[ "$apk" == *-unsigned.apk ]]; then
+                echo "Expected signed APK but got unsigned: $apk" >&2
+                exit 1
+              fi
+              if [ -n "$APKSIGNER" ]; then
+                "$APKSIGNER" verify --print-certs "$apk"
+              fi
+            fi
+            base=$(basename "$apk")
+            case "$base" in
+              *arm64-v8a*)
+                echo "arm64_v8a=$apk" >> "$GITHUB_OUTPUT"
+                echo "arm64_v8a_name=$base" >> "$GITHUB_OUTPUT"
+                ;;
+              *armeabi-v7a*)
+                echo "armeabi_v7a=$apk" >> "$GITHUB_OUTPUT"
+                echo "armeabi_v7a_name=$base" >> "$GITHUB_OUTPUT"
+                ;;
+              *x86_64*)
+                echo "x86_64=$apk" >> "$GITHUB_OUTPUT"
+                echo "x86_64_name=$base" >> "$GITHUB_OUTPUT"
+                ;;
+              *x86*)
+                echo "x86=$apk" >> "$GITHUB_OUTPUT"
+                echo "x86_name=$base" >> "$GITHUB_OUTPUT"
+                ;;
+              *)
+                echo "universal=$apk" >> "$GITHUB_OUTPUT"
+                echo "universal_name=$base" >> "$GITHUB_OUTPUT"
+                ;;
+            esac
+          done
 
       - name: Build plugins
         if: steps.meta.outputs.build_plugins == 'true'
@@ -96,15 +144,49 @@ jobs:
           BUILD_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           BUILD_COMMIT_HASH: ${{ github.sha }}
           BUILD_ABI: ${{ steps.meta.outputs.abi }}
-          SIGN_KEY_FILE: ${{ steps.keystore.outputs.has_keystore == 'true' && 'keystore.jks' || '' }}
+          SIGN_KEY_FILE: ${{ steps.keystore.outputs.has_keystore == 'true' && format('{0}/keystore.jks', github.workspace) || '' }}
           SIGN_KEY_PWD: ${{ secrets.SIGN_KEY_PWD }}
           SIGN_KEY_ALIAS: ${{ secrets.SIGN_KEY_ALIAS }}
 
-      - name: Upload app APK
+      - name: Upload app APK (arm64-v8a)
+        if: steps.apks.outputs.arm64_v8a != ''
         uses: actions/upload-artifact@v7
         with:
-          name: fcitx5-android-app
-          path: app/build/outputs/apk/release/*.apk
+          name: ${{ steps.apks.outputs.arm64_v8a_name }}
+          path: ${{ steps.apks.outputs.arm64_v8a }}
+          archive: false
+
+      - name: Upload app APK (armeabi-v7a)
+        if: steps.apks.outputs.armeabi_v7a != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.apks.outputs.armeabi_v7a_name }}
+          path: ${{ steps.apks.outputs.armeabi_v7a }}
+          archive: false
+
+      - name: Upload app APK (x86_64)
+        if: steps.apks.outputs.x86_64 != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.apks.outputs.x86_64_name }}
+          path: ${{ steps.apks.outputs.x86_64 }}
+          archive: false
+
+      - name: Upload app APK (x86)
+        if: steps.apks.outputs.x86 != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.apks.outputs.x86_name }}
+          path: ${{ steps.apks.outputs.x86 }}
+          archive: false
+
+      - name: Upload app APK (universal)
+        if: steps.apks.outputs.universal != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.apks.outputs.universal_name }}
+          path: ${{ steps.apks.outputs.universal }}
+          archive: false
 
       - name: Pack plugins
         if: steps.meta.outputs.build_plugins == 'true'
