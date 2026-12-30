@@ -51,6 +51,9 @@ interface ClipboardDao {
     @Query("SELECT * FROM ${ClipboardEntry.TABLE_NAME} WHERE deleted=0 ORDER BY pinned DESC, timestamp DESC LIMIT 1")
     suspend fun latestEntry(): ClipboardEntry?
 
+    @Query("SELECT * FROM ${ClipboardEntry.TABLE_NAME} WHERE deleted=0 ORDER BY timestamp DESC LIMIT 1")
+    suspend fun latestByTimestamp(): ClipboardEntry?
+
     @Query("SELECT * FROM ${ClipboardEntry.TABLE_NAME} WHERE deleted=0 AND category=:category ORDER BY pinned DESC, timestamp DESC")
     fun entriesByCategory(category: String): PagingSource<Int, ClipboardEntry>
 

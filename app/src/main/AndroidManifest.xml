@@ -12,6 +12,7 @@
         tools:node="remove" />
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -170,6 +171,10 @@
                 <action android:name="${applicationId}.IPC" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".data.clipboard.sync.clipcascade.QuietHoursReceiver"
+            android:exported="false" />
 
         <provider
             android:name=".provider.FcitxDataProvider"

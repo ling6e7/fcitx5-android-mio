@@ -84,6 +84,18 @@ sealed class SettingsRoute : Parcelable {
     data object Clipboard : SettingsRoute()
 
     @Serializable
+    data object ClipCascadeAdvanced : SettingsRoute()
+
+    @Serializable
+    data object ClipCascadeQuietHours : SettingsRoute()
+
+    @Serializable
+    data object ClipCascadePrivacyOutbox : SettingsRoute()
+
+    @Serializable
+    data object ClipCascadeDiagnostics : SettingsRoute()
+
+    @Serializable
     data object CommonPhrase : SettingsRoute()
 
     @Serializable

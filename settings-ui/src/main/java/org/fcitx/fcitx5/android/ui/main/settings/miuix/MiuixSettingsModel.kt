@@ -257,7 +257,37 @@ sealed interface MiuixDialogState {
         val onDismiss: () -> Unit,
         val onConfirm: () -> Unit,
     ) : MiuixDialogState
+
+    data class LiveEvalInput(
+        val title: String,
+        val summary: String? = null,
+        val hint: String = "",
+        val initialValue: String = "",
+        val closeText: String,
+        val evaluator: (String) -> String,
+        val onDismiss: () -> Unit,
+    ) : MiuixDialogState
+
+    data class TimePickerInput(
+        val title: String,
+        val initialHour: Int,
+        val initialMinute: Int,
+        val hourLabel: String,
+        val minuteLabel: String,
+        val invalidRangeError: String,
+        val cancelText: String,
+        val okText: String,
+        val onDismiss: () -> Unit,
+        val onConfirm: (hour: Int, minute: Int) -> Unit,
+    ) : MiuixDialogState
 }
+
+data class MiuixDiagnosticLogEntry(
+    val id: Long,
+    val timeLabel: String,
+    val category: String,
+    val message: String,
+)
 
 sealed interface MiuixPageState {
     val title: String
@@ -290,6 +320,22 @@ sealed interface MiuixPageState {
         val onSelectTheme: (String) -> Unit,
         val onEditTheme: (String) -> Unit,
         val onExportTheme: (String) -> Unit,
+    ) : MiuixPageState
+
+    data class DiagnosticLogPage(
+        override val title: String,
+        val statusSections: List<MiuixSection>,
+        val logsSectionTitle: String,
+        val logsExpanded: Boolean,
+        val toggleLogsLabel: String,
+        val filterLabels: List<String>,
+        val selectedFilterIndex: Int,
+        val entries: List<MiuixDiagnosticLogEntry>,
+        val emptyLogsText: String,
+        val topActions: List<MiuixActionButton> = emptyList(),
+        val overflowMenu: List<MiuixMenuItem> = emptyList(),
+        val onToggleLogsExpanded: () -> Unit,
+        val onSelectFilter: (Int) -> Unit,
     ) : MiuixPageState
 }
 

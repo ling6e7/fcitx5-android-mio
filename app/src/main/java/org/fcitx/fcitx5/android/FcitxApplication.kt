@@ -25,6 +25,7 @@ import org.fcitx.fcitx5.android.core.Fcitx
 import org.fcitx.fcitx5.android.core.reloadPinyinDict
 import org.fcitx.fcitx5.android.daemon.FcitxDaemon
 import org.fcitx.fcitx5.android.data.clipboard.ClipboardManager
+import org.fcitx.fcitx5.android.data.clipboard.sync.ClipboardSyncCoordinator
 import org.fcitx.fcitx5.android.data.phrase.PhraseManager
 import org.fcitx.fcitx5.android.data.pinyin.NetworkPinyinDictionaryUpdateScheduler
 import org.fcitx.fcitx5.android.data.pinyin.PinyinDictManager
@@ -160,6 +161,7 @@ class FcitxApplication : Application() {
             ContextCompat.RECEIVER_EXPORTED
         )
         if (!isDirectBootMode) {
+            ClipboardSyncCoordinator.init(this)
             NetworkPinyinDictionaryUpdateScheduler.updateSchedule(this)
             coroutineScope.launch(Dispatchers.IO) {
                 val updated = PinyinDictManager.syncDueNetworkDictionaries(

@@ -44,6 +44,7 @@ object SyncClipboardManager :
 
     private fun currentConfig(): SyncClipboardClient.Config? {
         if (!clipboardPrefs.clipboardListening.getValue()) return null
+        if (clipboardPrefs.clipboardSyncProtocol.getValue() != ClipboardSyncProtocol.SyncClipboard) return null
         if (!clipboardPrefs.syncClipboardEnabled.getValue()) return null
         val serverUrl = clipboardPrefs.syncClipboardServerUrl.getValue().trim()
         if (serverUrl.isEmpty()) return null
@@ -55,28 +56,13 @@ object SyncClipboardManager :
     }
 
     fun markPendingRemoteText(text: String) {
-        pendingRemoteText = text
-        pendingRemoteTimestamp = System.currentTimeMillis()
-    }
-
-    private fun consumeIfPendingRemote(text: String): Boolean {
-        val pending = pendingRemoteText ?: return false
-        val withinWindow = System.currentTimeMillis() - pendingRemoteTimestamp < 5_000L
-        if (withinWindow && pending == text) {
-            pendingRemoteText = null
-            return true
-        }
-        if (!withinWindow) {
-            pendingRemoteText = null
-        }
-        return false
+        ClipboardSyncCoordinator.markPendingRemoteText(text)
     }
 
     fun onLocalClipCaptured(entry: ClipboardEntry) {
         if (entry.sensitive) return
         if (!clipboardPrefs.syncClipboardAutoUpload.getValue()) return
         val config = currentConfig() ?: return
-        if (consumeIfPendingRemote(entry.text)) return
 
         val hash = SyncClipboardHash.sha256TextUpper(entry.text)
         if (hash == lastUploadedHash || hash == lastRemoteHash) return
@@ -159,7 +145,7 @@ object SyncClipboardManager :
         config: SyncClipboardClient.Config,
         remoteHash: String?
     ): SyncOutcome? {
-        val latest = ClipboardManager.latestEntry() ?: return null
+        val latest = ClipboardManager.latestByTimestamp() ?: return null
         if (latest.sensitive || latest.text.isBlank()) return null
         val localHash = SyncClipboardHash.sha256TextUpper(latest.text)
         if (remoteHash != null && localHash == remoteHash) return null

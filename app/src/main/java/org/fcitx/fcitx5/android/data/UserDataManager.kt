@@ -90,8 +90,12 @@ object UserDataManager {
         ClipboardManager.checkpoint()
         PhraseManager.checkpoint()
         ZipOutputStream(dest.buffered()).use { zipStream ->
-            // shared_prefs
-            writeFileTree(sharedPrefsDir, "shared_prefs", zipStream)
+            // shared_prefs (never export Keystore-encrypted ClipCascade secrets; exclude ClipCascade prefs in v5Compat)
+            writeFileTreeFiltered(sharedPrefsDir, "shared_prefs", zipStream) { f ->
+                val isSecrets = f.name == "clipcascade_secrets.xml"
+                val isClipCascadePrefs = v5Compat && f.name == "clipcascade_prefs.xml"
+                !isSecrets && !isClipCascadePrefs
+            }
             // databases: every db file under databases/ goes in, but `clbdb`
             // is replaced by a v5-schema copy when v5Compat is requested so
             // the resulting zip is directly importable by the upstream v5
@@ -107,7 +111,8 @@ object UserDataManager {
                         f.name == "phrasedb-wal" ||
                         f.name == "phrasedb-shm"
                     )
-                f.name != clipboardDb.name && !isClbWal && !isPhraseDb
+                val isClipCascadeOutbox = f.name.startsWith("clipcascade_outbox.db")
+                f.name != clipboardDb.name && !isClbWal && !isPhraseDb && !isClipCascadeOutbox
             }
             if (clipboardDb.exists()) {
                 if (v5Compat) {

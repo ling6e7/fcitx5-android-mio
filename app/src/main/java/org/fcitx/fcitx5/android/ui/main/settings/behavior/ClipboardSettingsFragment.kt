@@ -12,6 +12,7 @@ import androidx.preference.PreferenceScreen
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.R
+import org.fcitx.fcitx5.android.data.clipboard.sync.ClipboardSyncProtocol
 import org.fcitx.fcitx5.android.data.clipboard.sync.SyncClipboardClient
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreference
@@ -23,6 +24,10 @@ class ClipboardSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance
     private var testConnectionPref: Preference? = null
 
     private val syncToggleListener = ManagedPreference.OnChangeListener<Boolean> { _, _ ->
+        updateTestConnectionEnabled()
+    }
+
+    private val protocolListener = ManagedPreference.OnChangeListener<ClipboardSyncProtocol> { _, _ ->
         updateTestConnectionEnabled()
     }
 
@@ -66,18 +71,24 @@ class ClipboardSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance
         updateTestConnectionEnabled()
 
         clipboardPrefs.clipboardListening.registerOnChangeListener(syncToggleListener)
+        clipboardPrefs.clipboardSyncProtocol.registerOnChangeListener(protocolListener)
         clipboardPrefs.syncClipboardEnabled.registerOnChangeListener(syncToggleListener)
     }
 
     override fun onDestroy() {
         clipboardPrefs.clipboardListening.unregisterOnChangeListener(syncToggleListener)
+        clipboardPrefs.clipboardSyncProtocol.unregisterOnChangeListener(protocolListener)
         clipboardPrefs.syncClipboardEnabled.unregisterOnChangeListener(syncToggleListener)
         super.onDestroy()
     }
 
     private fun updateTestConnectionEnabled() {
+        val isSyncClipboard =
+            clipboardPrefs.clipboardSyncProtocol.getValue() == ClipboardSyncProtocol.SyncClipboard
+        testConnectionPref?.isVisible = isSyncClipboard
         testConnectionPref?.isEnabled =
-            clipboardPrefs.clipboardListening.getValue() &&
+            isSyncClipboard &&
+                clipboardPrefs.clipboardListening.getValue() &&
                 clipboardPrefs.syncClipboardEnabled.getValue()
     }
 

@@ -20,6 +20,12 @@
     boolean equals(java.lang.Object);
 }
 
+# Keep ClipCascade kotlinx.serialization models & serializers
+-keep,includedescriptorclasses class org.fcitx.fcitx5.android.data.clipboard.sync.clipcascade.** { *; }
+-keepclassmembers class org.fcitx.fcitx5.android.data.clipboard.sync.clipcascade.** {
+    *** serializer();
+}
+
 # remove kotlin null checks
 -processkotlinnullchecks remove
 

@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -143,6 +144,7 @@ fun attachMiuixSettings(
                         is MiuixPageState.Loading -> LoadingPage(page, onBack = { controller.onBack() })
                         is MiuixPageState.StandardList -> StandardListPage(page, onBack = { controller.onBack() })
                         is MiuixPageState.ThemePage -> ThemePageContent(page, onBack = { controller.onBack() })
+                        is MiuixPageState.DiagnosticLogPage -> DiagnosticLogPageContent(page, onBack = { controller.onBack() })
                     }
                 }
             }
@@ -584,6 +586,149 @@ private fun ThemePageContent(
 }
 
 @Composable
+private fun DiagnosticLogPageContent(
+    page: MiuixPageState.DiagnosticLogPage,
+    onBack: () -> Unit,
+) {
+    val scrollBehavior = MiuixScrollBehavior()
+    var showOverflow by remember { mutableStateOf(false) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = page.title,
+                scrollBehavior = scrollBehavior,
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.padding(start = 12.dp)) {
+                        Icon(MiuixIcons.Back, contentDescription = "Back", tint = MiuixTheme.colorScheme.onBackground)
+                    }
+                },
+                actions = {
+                    page.topActions.forEach { action ->
+                        IconButton(
+                            onClick = action.onClick,
+                            enabled = action.enabled,
+                            modifier = Modifier.padding(end = 6.dp),
+                        ) {
+                            RenderActionIcon(action, MiuixTheme.colorScheme.onBackground)
+                        }
+                    }
+                    if (page.overflowMenu.isNotEmpty()) {
+                        Box(modifier = Modifier.padding(end = 8.dp)) {
+                            IconButton(onClick = { showOverflow = true }) {
+                                Icon(MiuixIcons.More, contentDescription = "More", tint = MiuixTheme.colorScheme.onBackground)
+                            }
+                            WindowListPopup(
+                                show = showOverflow,
+                                alignment = PopupPositionProvider.Align.TopEnd,
+                                onDismissRequest = { showOverflow = false },
+                            ) {
+                                ListPopupColumn {
+                                    page.overflowMenu.forEachIndexed { idx, item ->
+                                        DropdownImpl(
+                                            text = item.title,
+                                            optionSize = page.overflowMenu.size,
+                                            isSelected = false,
+                                            index = idx,
+                                            onSelectedIndexChange = {
+                                                showOverflow = false
+                                                item.onClick()
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .scrollEndHaptic()
+                .overScrollVertical()
+                .nestedScroll(scrollBehavior.nestedScrollConnection)
+                .padding(innerPadding),
+            overscrollEffect = null,
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(page.statusSections.size) { secIdx ->
+                RenderSection(page.statusSections[secIdx])
+            }
+
+            item(key = "diag_logs_header") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SmallTitle(text = page.logsSectionTitle)
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        ArrowPreference(
+                            title = page.toggleLogsLabel,
+                            onClick = page.onToggleLogsExpanded,
+                        )
+                    }
+                }
+            }
+
+            if (page.logsExpanded) {
+                if (page.filterLabels.isNotEmpty()) {
+                    item(key = "diag_logs_filter") {
+                        TabRow(
+                            tabs = page.filterLabels,
+                            selectedTabIndex = page.selectedFilterIndex.coerceIn(0, page.filterLabels.lastIndex),
+                            onTabSelected = page.onSelectFilter,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+
+                if (page.entries.isEmpty()) {
+                    item(key = "diag_logs_empty") {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = page.emptyLogsText,
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        }
+                    }
+                } else {
+                    items(page.entries, key = { it.id }) { entry ->
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "[${entry.timeLabel}] [${entry.category}]",
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = if (entry.category == "WARN") {
+                                        MiuixTheme.colorScheme.error
+                                    } else {
+                                        MiuixTheme.colorScheme.primary
+                                    },
+                                )
+                                Text(
+                                    text = entry.message,
+                                    style = MiuixTheme.textStyles.body2,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun RenderDialog(dialog: MiuixDialogState) {
     when (dialog) {
         is MiuixDialogState.Confirm -> {
@@ -969,6 +1114,111 @@ private fun RenderDialog(dialog: MiuixDialogState) {
                         TextButton(
                             text = dialog.okText,
                             onClick = dialog.onConfirm,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                        )
+                    }
+                }
+            }
+        }
+
+        is MiuixDialogState.LiveEvalInput -> {
+            var sample by remember(dialog) { mutableStateOf(dialog.initialValue) }
+            val resultText = remember(sample, dialog) { dialog.evaluator(sample) }
+            WindowDialog(
+                show = true,
+                title = dialog.title,
+                summary = dialog.summary,
+                onDismissRequest = dialog.onDismiss,
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    TextField(
+                        value = sample,
+                        onValueChange = { sample = it },
+                        label = dialog.hint,
+                        singleLine = false,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = resultText,
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    TextButton(
+                        text = dialog.closeText,
+                        onClick = dialog.onDismiss,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                    )
+                }
+            }
+        }
+
+        is MiuixDialogState.TimePickerInput -> {
+            var hourText by remember(dialog) { mutableStateOf(dialog.initialHour.coerceIn(0, 23).toString().padStart(2, '0')) }
+            var minuteText by remember(dialog) { mutableStateOf(dialog.initialMinute.coerceIn(0, 59).toString().padStart(2, '0')) }
+            var errorMsg by remember(dialog) { mutableStateOf<String?>(null) }
+            val parsedHour = hourText.trim().toIntOrNull()?.takeIf { it in 0..23 }
+            val parsedMinute = minuteText.trim().toIntOrNull()?.takeIf { it in 0..59 }
+            val preview = if (parsedHour != null && parsedMinute != null) {
+                "%02d:%02d".format(parsedHour, parsedMinute)
+            } else {
+                "--:--"
+            }
+            WindowDialog(show = true, title = dialog.title, onDismissRequest = dialog.onDismiss) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = preview,
+                        style = MiuixTheme.textStyles.headline1,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TextField(
+                            value = hourText,
+                            onValueChange = { raw ->
+                                hourText = raw.filter(Char::isDigit).take(2)
+                                errorMsg = null
+                            },
+                            label = dialog.hourLabel,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextField(
+                            value = minuteText,
+                            onValueChange = { raw ->
+                                minuteText = raw.filter(Char::isDigit).take(2)
+                                errorMsg = null
+                            },
+                            label = dialog.minuteLabel,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (errorMsg != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(errorMsg!!, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.error)
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TextButton(text = dialog.cancelText, onClick = dialog.onDismiss, modifier = Modifier.weight(1f))
+                        TextButton(
+                            text = dialog.okText,
+                            onClick = {
+                                if (parsedHour == null || parsedMinute == null) {
+                                    errorMsg = dialog.invalidRangeError
+                                } else {
+                                    dialog.onConfirm(parsedHour, parsedMinute)
+                                }
+                            },
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.textButtonColorsPrimary(),
                         )

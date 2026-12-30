@@ -22,7 +22,7 @@ import org.fcitx.fcitx5.android.data.clipboard.db.ClipboardCategory
 import org.fcitx.fcitx5.android.data.clipboard.db.ClipboardDao
 import org.fcitx.fcitx5.android.data.clipboard.db.ClipboardDatabase
 import org.fcitx.fcitx5.android.data.clipboard.db.ClipboardEntry
-import org.fcitx.fcitx5.android.data.clipboard.sync.SyncClipboardManager
+import org.fcitx.fcitx5.android.data.clipboard.sync.ClipboardSyncCoordinator
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreference
 import org.fcitx.fcitx5.android.utils.WeakHashSet
@@ -111,6 +111,8 @@ object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
     suspend fun get(id: Int) = clbDao.get(id)
 
     suspend fun latestEntry() = clbDao.latestEntry()
+
+    suspend fun latestByTimestamp() = clbDao.latestByTimestamp()
 
     suspend fun haveUnpinned() = clbDao.haveUnpinned()
 
@@ -227,7 +229,7 @@ object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
                     clbDao.find(entry.text, entry.sensitive)?.let {
                         updateLastEntry(it.copy(timestamp = entry.timestamp))
                         clbDao.updateTime(it.id, entry.timestamp)
-                        SyncClipboardManager.onLocalClipCaptured(entry)
+                        ClipboardSyncCoordinator.onLocalClipCaptured(entry)
                         return@withLock
                     }
                     val insertedEntry = clbDb.withTransaction {
@@ -238,7 +240,7 @@ object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
                     }
                     updateLastEntry(insertedEntry)
                     updateItemCount()
-                    SyncClipboardManager.onLocalClipCaptured(insertedEntry)
+                    ClipboardSyncCoordinator.onLocalClipCaptured(insertedEntry)
                 } catch (exception: Exception) {
                     Timber.w("Failed to update clipboard database: $exception")
                     updateLastEntry(entry)
@@ -247,10 +249,14 @@ object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
         }
     }
 
-    suspend fun insertOrUpdateFromSync(text: String, updateSystemClipboard: Boolean): Boolean {
+    suspend fun insertOrUpdateFromSync(
+        text: String,
+        updateSystemClipboard: Boolean,
+        sourceLabel: String = "SyncClipboard"
+    ): Boolean {
         if (text.isBlank()) return false
         val changed = mutex.withLock {
-            if (clbDao.latestEntry()?.text == text) {
+            if (clbDao.latestByTimestamp()?.text == text) {
                 return@withLock false
             }
             val now = System.currentTimeMillis()
@@ -276,10 +282,20 @@ object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
             }
         }
         if (updateSystemClipboard) {
-            SyncClipboardManager.markPendingRemoteText(text)
+            val transformed = runCatching { transformer?.invoke(text) }.getOrNull()
             withContext(Dispatchers.Main) {
                 try {
-                    clipboardManager.setPrimaryClip(ClipData.newPlainText("SyncClipboard", text))
+                    val currentSystemText = runCatching {
+                        clipboardManager.primaryClip
+                            ?.takeIf { it.itemCount > 0 }
+                            ?.getItemAt(0)
+                            ?.coerceToText(appContext)
+                            ?.toString()
+                    }.getOrNull()
+                    if (changed || currentSystemText != text) {
+                        ClipboardSyncCoordinator.markPendingRemoteText(text, transformed)
+                        clipboardManager.setPrimaryClip(ClipData.newPlainText(sourceLabel, text))
+                    }
                 } catch (exception: Exception) {
                     Timber.w("Failed to update system clipboard from sync: $exception")
                 }

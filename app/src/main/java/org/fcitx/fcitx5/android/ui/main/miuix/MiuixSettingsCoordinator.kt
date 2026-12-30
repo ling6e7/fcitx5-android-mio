@@ -53,6 +53,7 @@ import org.fcitx.fcitx5.android.daemon.FcitxDaemon
 import org.fcitx.fcitx5.android.daemon.launchOnReady
 import org.fcitx.fcitx5.android.data.UserDataManager
 import org.fcitx.fcitx5.android.data.clipboard.ClipboardManager
+import org.fcitx.fcitx5.android.data.clipboard.sync.ClipboardSyncProtocol
 import org.fcitx.fcitx5.android.data.clipboard.sync.SyncClipboardClient
 import org.fcitx.fcitx5.android.data.phrase.PhraseManager
 import org.fcitx.fcitx5.android.data.phrase.db.PhraseEntry
@@ -124,6 +125,30 @@ class MiuixSettingsCoordinator(
 
     private val scope get() = activity.lifecycleScope
     private var pageDisposeAction: (() -> Unit)? = null
+
+    private var caCertImportCallback: (() -> Unit)? = null
+    private val caCertImportLauncher = activity.registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val callback = caCertImportCallback
+        caCertImportCallback = null
+        if (uri != null) {
+            clipCascadeSettings.handleImportedCaUri(uri) { callback?.invoke() }
+        }
+    }
+
+    private val clipCascadeSettings by lazy {
+        MiuixClipCascadeSettings(
+            activity = activity,
+            controller = controller,
+            scope = scope,
+            navigate = ::navigate,
+            launchCaCertPicker = { onImported ->
+                caCertImportCallback = onImported
+                caCertImportLauncher.launch(arrayOf("*/*"))
+            },
+        )
+    }
 
     /* ==================== Activity Result Launchers ==================== */
 
@@ -491,6 +516,22 @@ class MiuixSettingsCoordinator(
                 }
             }
             is SettingsRoute.Clipboard -> renderClipboardSettings()
+            is SettingsRoute.ClipCascadeAdvanced -> {
+                val job = clipCascadeSettings.renderAdvancedPage()
+                pageDisposeAction = { job?.cancel() }
+            }
+            is SettingsRoute.ClipCascadeQuietHours -> {
+                val job = clipCascadeSettings.renderQuietHoursPage()
+                pageDisposeAction = { job?.cancel() }
+            }
+            is SettingsRoute.ClipCascadePrivacyOutbox -> {
+                val job = clipCascadeSettings.renderPrivacyOutboxPage()
+                pageDisposeAction = { job?.cancel() }
+            }
+            is SettingsRoute.ClipCascadeDiagnostics -> {
+                val job = clipCascadeSettings.renderDiagnosticsPage()
+                pageDisposeAction = { job?.cancel() }
+            }
             is SettingsRoute.CommonPhrase -> renderCommonPhraseSettings()
             is SettingsRoute.Symbol -> renderSimpleManagedPage(
                 R.string.emoji_and_symbols, AppPrefs.getInstance().symbols
@@ -957,75 +998,158 @@ class MiuixSettingsCoordinator(
         val title = activity.getString(R.string.clipboard)
         var testing = false
 
+        val syncKeys = setOf(
+            prefs.clipboardSyncProtocol.key,
+            prefs.syncClipboardEnabled.key,
+            prefs.syncClipboardServerUrl.key,
+            prefs.syncClipboardUsername.key,
+            prefs.syncClipboardPassword.key,
+            prefs.syncClipboardAutoUpload.key,
+            prefs.syncClipboardAutoPull.key,
+            prefs.syncClipboardWriteSystem.key,
+        )
+
         fun rebuild() {
-            val canTest = prefs.clipboardListening.getValue() && prefs.syncClipboardEnabled.getValue() && !testing
-            val baseItems = buildManagedPrefItems(
+            val listening = prefs.clipboardListening.getValue()
+            val protocol = prefs.clipboardSyncProtocol.getValue()
+
+            val generalItems = buildManagedPrefItems(
                 activity,
                 controller,
                 prefs,
-                passwordKeys = setOf(prefs.syncClipboardPassword.key),
-                hints = mapOf(prefs.syncClipboardServerUrl.key to "http://192.168.1.100:5033"),
+                hiddenKeys = syncKeys,
                 onRefresh = ::rebuild,
             )
-            val testItem = MiuixItem.Arrow(
-                id = "sync_test",
-                title = activity.getString(R.string.sync_clipboard_test_connection),
-                summary = activity.getString(R.string.sync_clipboard_test_connection_summary),
-                enabled = canTest,
-                onClick = {
-                    val url = prefs.syncClipboardServerUrl.getValue().trim()
-                    if (url.isEmpty()) {
-                        controller.dialogState = MiuixDialogState.Confirm(
-                            title = activity.getString(R.string.sync_clipboard_test_connection),
-                            summary = activity.getString(R.string.sync_clipboard_not_configured),
-                            confirmText = activity.getString(android.R.string.ok),
-                            onDismiss = { controller.dialogState = null },
-                            onConfirm = { controller.dialogState = null },
-                        )
-                        return@Arrow
-                    }
-                    val config = SyncClipboardClient.Config(
-                        serverUrl = url,
-                        username = prefs.syncClipboardUsername.getValue(),
-                        password = prefs.syncClipboardPassword.getValue(),
-                    )
-                    testing = true
+
+            val protocolLabels = listOf(
+                activity.getString(R.string.clipboard_sync_protocol_clipcascade),
+                activity.getString(R.string.clipboard_sync_protocol_syncclipboard),
+            )
+            val protocolDropdown = MiuixItem.Dropdown(
+                id = prefs.clipboardSyncProtocol.key,
+                title = activity.getString(R.string.clipboard_sync_protocol),
+                items = protocolLabels,
+                selectedIndex = if (protocol == ClipboardSyncProtocol.ClipCascade) 0 else 1,
+                enabled = listening,
+                onSelectedIndexChange = { idx ->
+                    val chosen = if (idx == 0) ClipboardSyncProtocol.ClipCascade else ClipboardSyncProtocol.SyncClipboard
+                    prefs.clipboardSyncProtocol.setValue(chosen)
                     rebuild()
-                    scope.launch {
-                        val result = SyncClipboardClient.testConnection(config)
-                        testing = false
-                        if (currentRoute is SettingsRoute.Clipboard) {
-                            rebuild()
-                        }
-                        val msg = result.fold(
-                            onSuccess = { profile ->
-                                if (profile == null) {
-                                    activity.getString(R.string.sync_clipboard_test_success_empty)
-                                } else {
-                                    val preview = profile.text.take(80).let { if (profile.text.length > 80) "$it…" else it }
-                                    activity.getString(R.string.sync_clipboard_test_success_profile, profile.type, preview)
-                                }
-                            },
-                            onFailure = { e ->
-                                activity.getString(R.string.sync_clipboard_test_failed, e.localizedMessage ?: e.javaClass.simpleName)
-                            },
-                        )
-                        controller.dialogState = MiuixDialogState.Confirm(
-                            title = activity.getString(R.string.sync_clipboard_test_connection),
-                            summary = msg,
-                            confirmText = activity.getString(android.R.string.ok),
-                            onDismiss = { controller.dialogState = null },
-                            onConfirm = { controller.dialogState = null },
-                        )
-                    }
                 },
             )
+
+            val sections = mutableListOf(MiuixSection(items = generalItems))
+
+            if (protocol == ClipboardSyncProtocol.ClipCascade) {
+                val (ccItems, ccSubSections) = clipCascadeSettings.buildMainClipCascadeItems(
+                    listeningEnabled = listening,
+                    testing = testing,
+                    onStartTest = {
+                        testing = true
+                        rebuild()
+                    },
+                    onEndTest = {
+                        testing = false
+                        if (currentRoute is SettingsRoute.Clipboard) rebuild()
+                    },
+                    onRefresh = ::rebuild,
+                )
+                sections.add(
+                    MiuixSection(
+                        title = activity.getString(R.string.clipboard_sync_section),
+                        items = listOf(protocolDropdown) + ccItems,
+                    )
+                )
+                sections.addAll(ccSubSections)
+            } else {
+                val canTest = listening && prefs.syncClipboardEnabled.getValue() && !testing
+                val nonSyncClipboardKeys = prefs.managedPreferencesUi.map { it.key }.toSet() -
+                    (syncKeys - prefs.clipboardSyncProtocol.key)
+                val scItems = buildManagedPrefItems(
+                    activity,
+                    controller,
+                    prefs,
+                    hiddenKeys = nonSyncClipboardKeys,
+                    passwordKeys = setOf(prefs.syncClipboardPassword.key),
+                    hints = mapOf(prefs.syncClipboardServerUrl.key to "http://192.168.1.100:5033"),
+                    onRefresh = ::rebuild,
+                )
+                val testItem = MiuixItem.Arrow(
+                    id = "sync_test",
+                    title = activity.getString(R.string.sync_clipboard_test_connection),
+                    summary = activity.getString(R.string.sync_clipboard_test_connection_summary),
+                    enabled = canTest,
+                    onClick = {
+                        val url = prefs.syncClipboardServerUrl.getValue().trim()
+                        if (url.isEmpty()) {
+                            controller.dialogState = MiuixDialogState.Confirm(
+                                title = activity.getString(R.string.sync_clipboard_test_connection),
+                                summary = activity.getString(R.string.sync_clipboard_not_configured),
+                                confirmText = activity.getString(android.R.string.ok),
+                                onDismiss = { controller.dialogState = null },
+                                onConfirm = { controller.dialogState = null },
+                            )
+                            return@Arrow
+                        }
+                        val config = SyncClipboardClient.Config(
+                            serverUrl = url,
+                            username = prefs.syncClipboardUsername.getValue(),
+                            password = prefs.syncClipboardPassword.getValue(),
+                        )
+                        testing = true
+                        rebuild()
+                        scope.launch {
+                            val result = SyncClipboardClient.testConnection(config)
+                            testing = false
+                            if (currentRoute is SettingsRoute.Clipboard) {
+                                rebuild()
+                            }
+                            val msg = result.fold(
+                                onSuccess = { profile ->
+                                    if (profile == null) {
+                                        activity.getString(R.string.sync_clipboard_test_success_empty)
+                                    } else {
+                                        val preview = profile.text.take(80).let { if (profile.text.length > 80) "$it…" else it }
+                                        activity.getString(R.string.sync_clipboard_test_success_profile, profile.type, preview)
+                                    }
+                                },
+                                onFailure = { e ->
+                                    activity.getString(R.string.sync_clipboard_test_failed, e.localizedMessage ?: e.javaClass.simpleName)
+                                },
+                            )
+                            controller.dialogState = MiuixDialogState.Confirm(
+                                title = activity.getString(R.string.sync_clipboard_test_connection),
+                                summary = msg,
+                                confirmText = activity.getString(android.R.string.ok),
+                                onDismiss = { controller.dialogState = null },
+                                onConfirm = { controller.dialogState = null },
+                            )
+                        }
+                    },
+                )
+                sections.add(
+                    MiuixSection(
+                        title = activity.getString(R.string.clipboard_sync_section),
+                        items = listOf(protocolDropdown) + scItems + testItem,
+                    )
+                )
+            }
+
             controller.pageState = MiuixPageState.StandardList(
                 title = title,
-                sections = listOf(MiuixSection(items = baseItems + testItem)),
+                sections = sections,
             )
         }
+
+        val statusJob = clipCascadeSettings.observeMainStatus {
+            if (currentRoute is SettingsRoute.Clipboard &&
+                prefs.clipboardSyncProtocol.getValue() == ClipboardSyncProtocol.ClipCascade
+            ) {
+                rebuild()
+            }
+        }
         pageDisposeAction = {
+            statusJob?.cancel()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) AppPrefs.getInstance().syncToDeviceEncryptedStorage()
         }
         rebuild()

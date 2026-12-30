@@ -12,6 +12,7 @@ import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.InputFeedbacks.InputFeedbackMode
+import org.fcitx.fcitx5.android.data.clipboard.sync.ClipboardSyncProtocol
 import org.fcitx.fcitx5.android.input.candidates.expanded.ExpandedCandidateStyle
 import org.fcitx.fcitx5.android.input.candidates.floating.FloatingCandidatesMode
 import org.fcitx.fcitx5.android.input.candidates.floating.FloatingCandidatesOrientation
@@ -417,27 +418,32 @@ class AppPrefs(internal val sharedPreferences: SharedPreferences) {
             true,
             summary = R.string.clipboard_entity_recognition_summary
         ) { clipboardListening.getValue() }
+        val clipboardSyncProtocol = enumList(
+            R.string.clipboard_sync_protocol,
+            "clipboard_sync_protocol",
+            ClipboardSyncProtocol.ClipCascade
+        ) { clipboardListening.getValue() }
         val syncClipboardEnabled = switch(
             R.string.sync_clipboard_enable, "sync_clipboard_enable", false
-        ) { clipboardListening.getValue() }
+        ) { clipboardListening.getValue() && clipboardSyncProtocol.getValue() == ClipboardSyncProtocol.SyncClipboard }
         val syncClipboardServerUrl = string(
             R.string.sync_clipboard_server_url, "sync_clipboard_server_url", ""
-        ) { clipboardListening.getValue() && syncClipboardEnabled.getValue() }
+        ) { clipboardListening.getValue() && clipboardSyncProtocol.getValue() == ClipboardSyncProtocol.SyncClipboard && syncClipboardEnabled.getValue() }
         val syncClipboardUsername = string(
             R.string.sync_clipboard_username, "sync_clipboard_username", ""
-        ) { clipboardListening.getValue() && syncClipboardEnabled.getValue() }
+        ) { clipboardListening.getValue() && clipboardSyncProtocol.getValue() == ClipboardSyncProtocol.SyncClipboard && syncClipboardEnabled.getValue() }
         val syncClipboardPassword = string(
             R.string.sync_clipboard_password, "sync_clipboard_password", ""
-        ) { clipboardListening.getValue() && syncClipboardEnabled.getValue() }
+        ) { clipboardListening.getValue() && clipboardSyncProtocol.getValue() == ClipboardSyncProtocol.SyncClipboard && syncClipboardEnabled.getValue() }
         val syncClipboardAutoUpload = switch(
             R.string.sync_clipboard_auto_upload, "sync_clipboard_auto_upload", true
-        ) { clipboardListening.getValue() && syncClipboardEnabled.getValue() }
+        ) { clipboardListening.getValue() && clipboardSyncProtocol.getValue() == ClipboardSyncProtocol.SyncClipboard && syncClipboardEnabled.getValue() }
         val syncClipboardAutoPull = switch(
             R.string.sync_clipboard_auto_pull, "sync_clipboard_auto_pull", true
-        ) { clipboardListening.getValue() && syncClipboardEnabled.getValue() }
+        ) { clipboardListening.getValue() && clipboardSyncProtocol.getValue() == ClipboardSyncProtocol.SyncClipboard && syncClipboardEnabled.getValue() }
         val syncClipboardWriteSystem = switch(
             R.string.sync_clipboard_write_system, "sync_clipboard_write_system", true
-        ) { clipboardListening.getValue() && syncClipboardEnabled.getValue() }
+        ) { clipboardListening.getValue() && clipboardSyncProtocol.getValue() == ClipboardSyncProtocol.SyncClipboard && syncClipboardEnabled.getValue() }
     }
 
     inner class CommonPhrase : ManagedPreferenceCategory(R.string.common_phrase, sharedPreferences) {
