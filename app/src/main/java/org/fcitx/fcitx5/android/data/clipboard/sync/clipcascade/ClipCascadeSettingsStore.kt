@@ -179,16 +179,18 @@ class ClipCascadeSettingsStore(context: Context) {
         runCatching { Base64.decode(b64) }.getOrNull()?.takeIf { it.size == 32 }
     }
 
-    fun saveCachedDerivedKey(specHash: String, keyBytes: ByteArray) = synchronized(lock) {
-        val encoded = Base64.encode(keyBytes)
-        KeystoreSecretHelper.encrypt(encoded).onSuccess { cipherText ->
-            _keystoreUnavailable.value = false
-            secretPrefs.edit()
-                .putString(KEY_DERIVED_KEY_SPEC, specHash)
-                .putString(KEY_DERIVED_KEY_ENC, cipherText)
-                .apply()
-        }.onFailure { err ->
-            onKeystoreFailure("Failed to cache derived E2EE key", err)
+    fun saveCachedDerivedKey(specHash: String, keyBytes: ByteArray) {
+        synchronized(lock) {
+            val encoded = Base64.encode(keyBytes)
+            KeystoreSecretHelper.encrypt(encoded).onSuccess { cipherText ->
+                _keystoreUnavailable.value = false
+                secretPrefs.edit()
+                    .putString(KEY_DERIVED_KEY_SPEC, specHash)
+                    .putString(KEY_DERIVED_KEY_ENC, cipherText)
+                    .apply()
+            }.onFailure { err ->
+                onKeystoreFailure("Failed to cache derived E2EE key", err)
+            }
         }
     }
 
@@ -211,19 +213,21 @@ class ClipCascadeSettingsStore(context: Context) {
         readSecretRaw(enc).orEmpty()
     }
 
-    fun saveEncryptedCookies(ownerFingerprint: String, rawJson: String) = synchronized(lock) {
-        if (rawJson.isBlank()) {
-            clearEncryptedCookiesLocked()
-            return
-        }
-        KeystoreSecretHelper.encrypt(rawJson).onSuccess { cipherText ->
-            _keystoreUnavailable.value = false
-            secretPrefs.edit()
-                .putString(KEY_COOKIES_OWNER, ownerFingerprint)
-                .putString(KEY_COOKIES_ENC, cipherText)
-                .apply()
-        }.onFailure { err ->
-            onKeystoreFailure("Failed to encrypt session cookies", err)
+    fun saveEncryptedCookies(ownerFingerprint: String, rawJson: String) {
+        synchronized(lock) {
+            if (rawJson.isBlank()) {
+                clearEncryptedCookiesLocked()
+                return
+            }
+            KeystoreSecretHelper.encrypt(rawJson).onSuccess { cipherText ->
+                _keystoreUnavailable.value = false
+                secretPrefs.edit()
+                    .putString(KEY_COOKIES_OWNER, ownerFingerprint)
+                    .putString(KEY_COOKIES_ENC, cipherText)
+                    .apply()
+            }.onFailure { err ->
+                onKeystoreFailure("Failed to encrypt session cookies", err)
+            }
         }
     }
 

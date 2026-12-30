@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Debug
 import android.provider.Settings
 import android.text.format.Formatter
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -127,7 +128,7 @@ class MiuixSettingsCoordinator(
     private var pageDisposeAction: (() -> Unit)? = null
 
     private var caCertImportCallback: (() -> Unit)? = null
-    private val caCertImportLauncher = activity.registerForActivityResult(
+    private val caCertImportLauncher: ActivityResultLauncher<Array<String>> = activity.registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         val callback = caCertImportCallback
@@ -137,7 +138,7 @@ class MiuixSettingsCoordinator(
         }
     }
 
-    private val clipCascadeSettings by lazy {
+    private val clipCascadeSettings: MiuixClipCascadeSettings by lazy {
         MiuixClipCascadeSettings(
             activity = activity,
             controller = controller,
