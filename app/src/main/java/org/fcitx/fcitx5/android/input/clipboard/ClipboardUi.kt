@@ -13,10 +13,13 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.ViewAnimator
+import androidx.annotation.ColorInt
+import androidx.core.view.isVisible
 import androidx.transition.Fade
 import androidx.transition.TransitionManager
 import org.fcitx.fcitx5.android.R
@@ -79,9 +82,35 @@ class ClipboardUi(override val ctx: Context, private val theme: Theme) : Ui {
         contentDescription = ctx.getString(R.string.clipboard_add_category)
     }
 
+    private val syncStatusDot = View(ctx).apply {
+        visibility = View.GONE
+        isClickable = false
+        isFocusable = false
+    }
+
     val syncButton = ToolButton(ctx, R.drawable.ic_baseline_sync_24, theme).apply {
         contentDescription = ctx.getString(R.string.sync_clipboard_sync_now)
         visibility = View.GONE
+        val dotSize = ctx.dp(7)
+        addView(
+            syncStatusDot,
+            FrameLayout.LayoutParams(dotSize, dotSize, Gravity.TOP or Gravity.END).apply {
+                topMargin = ctx.dp(8)
+                marginEnd = ctx.dp(7)
+            }
+        )
+    }
+
+    fun setSyncStatusIndicator(@ColorInt dotColor: Int?, dimmed: Boolean = false) {
+        syncButton.image.alpha = if (dimmed) 0.56f else 1f
+        syncStatusDot.isVisible = dotColor != null
+        if (dotColor != null) {
+            syncStatusDot.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(dotColor)
+                setStroke(ctx.dp(1), theme.barColor)
+            }
+        }
     }
 
     private val chipContainer = horizontalLayout {
