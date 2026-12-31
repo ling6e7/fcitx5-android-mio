@@ -7,6 +7,7 @@ on:
       - feat/clipcascade
       - feat/clipcascade-pure
       - feat/clipcascade-revert
+      - feat/clipcascade-revert-rime
       - feat/clipcascade-learning
   workflow_dispatch:
     inputs:
@@ -44,6 +45,11 @@ jobs:
           else
             echo "build_plugins=true" >> "$GITHUB_OUTPUT"
           fi
+          if [ "${GITHUB_REF_NAME}" = "feat/clipcascade-revert-rime" ]; then
+            echo "build_rime_plugin=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build_rime_plugin=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup Java
         uses: actions/setup-java@v5
@@ -60,7 +66,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt update
-          sudo apt install -y extra-cmake-modules gettext
+          sudo apt install -y extra-cmake-modules gettext pkg-config
 
       - name: Decode keystore
         id: keystore
@@ -153,6 +159,66 @@ jobs:
           SIGN_KEY_PWD: ${{ secrets.SIGN_KEY_PWD }}
           SIGN_KEY_ALIAS: ${{ secrets.SIGN_KEY_ALIAS }}
 
+      - name: Build Rime plugin
+        if: steps.meta.outputs.build_rime_plugin == 'true'
+        run: ./gradlew :plugin:rime:assembleRelease
+        env:
+          BUILD_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          BUILD_COMMIT_HASH: ${{ github.sha }}
+          BUILD_ABI: ${{ steps.meta.outputs.abi }}
+          SIGN_KEY_FILE: ${{ steps.keystore.outputs.has_keystore == 'true' && format('{0}/keystore.jks', github.workspace) || '' }}
+          SIGN_KEY_PWD: ${{ secrets.SIGN_KEY_PWD }}
+          SIGN_KEY_ALIAS: ${{ secrets.SIGN_KEY_ALIAS }}
+
+      - name: Verify and collect Rime plugin APKs
+        id: rime_apks
+        if: steps.meta.outputs.build_rime_plugin == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          shopt -s nullglob
+          apks=(plugin/rime/build/outputs/apk/release/*.apk)
+          if [ ${#apks[@]} -eq 0 ]; then
+            echo "No Rime plugin release APKs found!" >&2
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do
+            echo "Found Rime plugin APK: $apk"
+            if [ "${{ steps.keystore.outputs.has_keystore }}" = "true" ]; then
+              if [[ "$apk" == *-unsigned.apk ]]; then
+                echo "Expected signed Rime plugin APK but got unsigned: $apk" >&2
+                exit 1
+              fi
+              if [ -n "$APKSIGNER" ]; then
+                "$APKSIGNER" verify --print-certs "$apk"
+              fi
+            fi
+            base=$(basename "$apk")
+            case "$base" in
+              *arm64-v8a*)
+                echo "arm64_v8a=$apk" >> "$GITHUB_OUTPUT"
+                echo "arm64_v8a_name=$base" >> "$GITHUB_OUTPUT"
+                ;;
+              *armeabi-v7a*)
+                echo "armeabi_v7a=$apk" >> "$GITHUB_OUTPUT"
+                echo "armeabi_v7a_name=$base" >> "$GITHUB_OUTPUT"
+                ;;
+              *x86_64*)
+                echo "x86_64=$apk" >> "$GITHUB_OUTPUT"
+                echo "x86_64_name=$base" >> "$GITHUB_OUTPUT"
+                ;;
+              *x86*)
+                echo "x86=$apk" >> "$GITHUB_OUTPUT"
+                echo "x86_name=$base" >> "$GITHUB_OUTPUT"
+                ;;
+              *)
+                echo "universal=$apk" >> "$GITHUB_OUTPUT"
+                echo "universal_name=$base" >> "$GITHUB_OUTPUT"
+                ;;
+            esac
+          done
+
       - name: Upload app APK (arm64-v8a)
         if: steps.apks.outputs.arm64_v8a != ''
         uses: actions/upload-artifact@v7
@@ -191,6 +257,46 @@ jobs:
         with:
           name: ${{ steps.apks.outputs.universal_name }}
           path: ${{ steps.apks.outputs.universal }}
+          archive: false
+
+      - name: Upload Rime plugin APK (arm64-v8a)
+        if: steps.rime_apks.outputs.arm64_v8a != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.rime_apks.outputs.arm64_v8a_name }}
+          path: ${{ steps.rime_apks.outputs.arm64_v8a }}
+          archive: false
+
+      - name: Upload Rime plugin APK (armeabi-v7a)
+        if: steps.rime_apks.outputs.armeabi_v7a != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.rime_apks.outputs.armeabi_v7a_name }}
+          path: ${{ steps.rime_apks.outputs.armeabi_v7a }}
+          archive: false
+
+      - name: Upload Rime plugin APK (x86_64)
+        if: steps.rime_apks.outputs.x86_64 != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.rime_apks.outputs.x86_64_name }}
+          path: ${{ steps.rime_apks.outputs.x86_64 }}
+          archive: false
+
+      - name: Upload Rime plugin APK (x86)
+        if: steps.rime_apks.outputs.x86 != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.rime_apks.outputs.x86_name }}
+          path: ${{ steps.rime_apks.outputs.x86 }}
+          archive: false
+
+      - name: Upload Rime plugin APK (universal)
+        if: steps.rime_apks.outputs.universal != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.rime_apks.outputs.universal_name }}
+          path: ${{ steps.rime_apks.outputs.universal }}
           archive: false
 
       - name: Pack plugins

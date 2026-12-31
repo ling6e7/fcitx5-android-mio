@@ -297,4 +297,63 @@ class TapToRevertTrackerTest {
             )
         )
     }
+
+    @Test
+    fun supportsRimeRevertAndSemicolonShuangpin() {
+        val tracker = TapToRevertTracker()
+        tracker.typeChars("wusong", im = TapToRevertTracker.IM_RIME)
+        tracker.onFcitxCommit("雾凇", -1, TapToRevertTracker.IM_RIME, "pkg", true, 1000L)
+        tracker.onPreeditCleared()
+
+        val reverted = tracker.consumeIfEligible(
+            enabled = true,
+            isComposing = false,
+            isRepeat = false,
+            imUniqueName = TapToRevertTracker.IM_RIME,
+            appPackage = "pkg",
+            canRevertInField = true,
+            hasSelection = false,
+            textBeforeCursor = "测试雾凇",
+            nowMs = 1500L,
+        )
+        assertNotNull(reverted)
+        assertEquals("雾凇", reverted!!.committedText)
+        assertEquals("wusong", reverted.keys.joinToString("") { it.act })
+
+        // Rime double-pinyin schemes using ';'
+        tracker.onEditorContextChanged()
+        tracker.typeChars("q;q;", im = TapToRevertTracker.IM_RIME)
+        tracker.onFcitxCommit("轻轻", -1, TapToRevertTracker.IM_RIME, "pkg", true, 2000L)
+        val revertedSp = tracker.consumeIfEligible(
+            enabled = true,
+            isComposing = false,
+            isRepeat = false,
+            imUniqueName = TapToRevertTracker.IM_RIME,
+            appPackage = "pkg",
+            canRevertInField = true,
+            hasSelection = false,
+            textBeforeCursor = "轻轻",
+            nowMs = 2300L,
+        )
+        assertNotNull(revertedSp)
+        assertEquals("q;q;", revertedSp!!.keys.joinToString("") { it.act })
+
+        // Raw English commit in Rime (e.g. rime-ice English dict) is still ignored
+        tracker.onEditorContextChanged()
+        tracker.typeChars("github", im = TapToRevertTracker.IM_RIME)
+        tracker.onFcitxCommit("github", -1, TapToRevertTracker.IM_RIME, "pkg", true, 3000L)
+        assertNull(
+            tracker.consumeIfEligible(
+                enabled = true,
+                isComposing = false,
+                isRepeat = false,
+                imUniqueName = TapToRevertTracker.IM_RIME,
+                appPackage = "pkg",
+                canRevertInField = true,
+                hasSelection = false,
+                textBeforeCursor = "github",
+                nowMs = 3100L,
+            )
+        )
+    }
 }

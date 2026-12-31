@@ -44,7 +44,7 @@ class TapToRevertTracker {
         val isAllowedChar = ch in 'a'..'z' ||
             ch in 'A'..'Z' ||
             ch == '\'' ||
-            (ch == ';' && imUniqueName == IM_SHUANGPIN)
+            (ch == ';' && (imUniqueName == IM_SHUANGPIN || imUniqueName == IM_RIME))
         if (!isAllowedChar) {
             return
         }
@@ -167,7 +167,8 @@ class TapToRevertTracker {
     companion object {
         const val IM_PINYIN = "pinyin"
         const val IM_SHUANGPIN = "shuangpin"
-        val SUPPORTED_IMS = setOf(IM_PINYIN, IM_SHUANGPIN)
+        const val IM_RIME = "rime"
+        val SUPPORTED_IMS = setOf(IM_PINYIN, IM_SHUANGPIN, IM_RIME)
 
         const val REVERT_TTL_MS = 3500L
         const val MIN_CODE_POINTS = 2
