@@ -106,8 +106,8 @@ abstract class MergeFlavorDataDescriptorTask : org.gradle.api.DefaultTask() {
         val symlinks = sortedMapOf<String, String>()
         @Suppress("UNCHECKED_CAST")
         (parsed["symlinks"] as? Map<String, String>)?.forEach { (k, v) -> symlinks[k] = v }
-        val extraRoot = extraAssetsDir.get().asFile
-        if (extraRoot.isDirectory) {
+        val extraRoot = extraAssetsDir.orNull?.asFile
+        if (extraRoot != null && extraRoot.isDirectory) {
             extraRoot.walkTopDown().forEach { f ->
                 if (f == extraRoot || f.name == "descriptor.json") return@forEach
                 val rel = f.relativeTo(extraRoot).path.replace(File.separatorChar, '/')
@@ -149,7 +149,9 @@ val generateLearningDataDescriptor = tasks.register<MergeFlavorDataDescriptorTas
 ) {
     dependsOn("generateDataDescriptor")
     baseDescriptor.set(layout.projectDirectory.file("src/main/assets/descriptor.json"))
-    extraAssetsDir.set(learningExtraAssetsDir)
+    if (learningExtraAssetsDir.asFile.isDirectory) {
+        extraAssetsDir.set(learningExtraAssetsDir)
+    }
     outputDir.set(layout.buildDirectory.dir("generated/learningDataDescriptor"))
 }
 
