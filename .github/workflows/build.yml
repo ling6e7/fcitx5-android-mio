@@ -2,7 +2,12 @@ name: Build App
 
 on:
   push:
-    branches: [master, feat/clipcascade]
+    branches:
+      - master
+      - feat/clipcascade
+      - feat/clipcascade-pure
+      - feat/clipcascade-revert
+      - feat/clipcascade-learning
   workflow_dispatch:
     inputs:
       abi:
@@ -29,12 +34,12 @@ jobs:
           INPUT_ABI="${{ github.event.inputs.abi }}"
           if [ -n "$INPUT_ABI" ]; then
             echo "abi=${INPUT_ABI}" >> "$GITHUB_OUTPUT"
-          elif [ "${GITHUB_REF_NAME}" = "feat/clipcascade" ]; then
+          elif [[ "${GITHUB_REF_NAME}" == feat/clipcascade* ]]; then
             echo "abi=arm64-v8a" >> "$GITHUB_OUTPUT"
           else
             echo "abi=" >> "$GITHUB_OUTPUT"
           fi
-          if [ "${GITHUB_REF_NAME}" = "feat/clipcascade" ]; then
+          if [[ "${GITHUB_REF_NAME}" == feat/clipcascade* ]]; then
             echo "build_plugins=false" >> "$GITHUB_OUTPUT"
           else
             echo "build_plugins=true" >> "$GITHUB_OUTPUT"
