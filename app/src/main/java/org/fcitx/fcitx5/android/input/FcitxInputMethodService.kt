@@ -739,8 +739,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             FcitxKeyMapping.FcitxKey_Right,
             FcitxKeyMapping.FcitxKey_Home,
             FcitxKeyMapping.FcitxKey_End,
-            FcitxKeyMapping.FcitxKey_Delete,
-            FcitxKeyMapping.FcitxKey_KP_Delete -> {
+            FcitxKeyMapping.FcitxKey_Delete -> {
                 if (isCurrentlyComposing()) {
                     tapToRevertTracker.onComposingEditedNonLinearly()
                 } else {
