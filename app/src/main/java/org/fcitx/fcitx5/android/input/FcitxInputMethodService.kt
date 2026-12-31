@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.clipboard.sync.ClipboardSyncCoordinator
+import org.fcitx.fcitx5.android.core.CapabilityFlag
 import org.fcitx.fcitx5.android.core.CapabilityFlags
 import org.fcitx.fcitx5.android.core.FcitxAPI
 import org.fcitx.fcitx5.android.core.FcitxEvent
@@ -165,7 +166,11 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     private var highlightColor: Int = DefaultHighlightColor
     private val prefs = AppPrefs.getInstance()
     private val inlineSuggestions by prefs.keyboard.inlineSuggestions
+    private val tapToRevertEnabled by prefs.keyboard.tapToRevert
     private val ignoreSystemCursor by prefs.advanced.ignoreSystemCursor
+
+    private val tapToRevertTracker = TapToRevertTracker()
+    private var hadComposingPreedit = false
 
     private var voiceInputController: VoiceInputController? = null
     private var cachedEngineId: String? = null
@@ -308,7 +313,21 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     private fun handleFcitxEvent(event: FcitxEvent<*>) {
         when (event) {
             is FcitxEvent.CommitStringEvent -> {
-                commitText(event.data.text, event.data.cursor, observeReplacement = true)
+                val imName = fcitx.runImmediately { inputMethodEntryCached.uniqueName }
+                tapToRevertTracker.onFcitxCommit(
+                    text = event.data.text,
+                    cursor = event.data.cursor,
+                    imUniqueName = imName,
+                    appPackage = currentAppPackage,
+                    canRevertInField = canTapToRevertInCurrentField(),
+                    nowMs = SystemClock.uptimeMillis(),
+                )
+                commitText(
+                    event.data.text,
+                    event.data.cursor,
+                    observeReplacement = true,
+                    fromFcitxCommit = true,
+                )
             }
             is FcitxEvent.KeyEvent -> event.data.let event@{
                 if (it.states.virtual) {
@@ -385,12 +404,18 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             }
             is FcitxEvent.ClientPreeditEvent -> {
                 updateComposingText(event.data)
+                syncComposingPreeditState()
+            }
+            is FcitxEvent.InputPanelEvent -> {
+                syncComposingPreeditState()
             }
             is FcitxEvent.DeleteSurroundingEvent -> {
                 val (before, after) = event.data
                 handleDeleteSurrounding(before, after)
             }
             is FcitxEvent.IMChangeEvent -> {
+                tapToRevertTracker.onEditorContextChanged()
+                hadComposingPreedit = false
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     val im = event.data.uniqueName
                     val subtype = SubtypeManager.subtypeOf(im) ?: return
@@ -523,8 +548,12 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         recordInConversation: Boolean = false,
         typedCharacter: Boolean = false,
         pulseTwin: Boolean = false,
+        fromFcitxCommit: Boolean = false,
     ): Boolean {
         val ic = currentInputConnection ?: return false
+        if (!fromFcitxCommit) {
+            tapToRevertTracker.clearPendingRevert()
+        }
         val start = if (composing.isEmpty()) selection.latest.start else composing.start
         val learningToken = LearningFeature.onBeforeCommitText(
             this, start, text, observeReplacement, typedCharacter
@@ -655,9 +684,115 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     fun deleteSelection() {
         val lastSelection = selection.latest
         if (lastSelection.isEmpty()) return
+        tapToRevertTracker.clearPendingRevert()
         LearningFeature.onDeleteSelection(this, lastSelection, composing.isNotEmpty())
         selection.predict(lastSelection.start)
         currentInputConnection?.commitText("", 1)
+    }
+
+    private fun isCurrentlyComposing(): Boolean =
+        composing.isNotEmpty() || fcitx.runImmediately { inputPanelCached.preedit.isNotEmpty() }
+
+    private fun currentPreeditString(): String {
+        val client = composingText.toString()
+        if (client.isNotEmpty()) return client
+        return fcitx.runImmediately { inputPanelCached.preedit.toString() }
+    }
+
+    private fun syncComposingPreeditState() {
+        val nowComposing = isCurrentlyComposing()
+        if (hadComposingPreedit && !nowComposing) {
+            tapToRevertTracker.onPreeditCleared()
+        }
+        hadComposingPreedit = nowComposing
+    }
+
+    private fun canTapToRevertInCurrentField(): Boolean =
+        capabilityFlags.has(CapabilityFlag.SurroundingText) &&
+            !capabilityFlags.has(CapabilityFlag.Password) &&
+            !capabilityFlags.has(CapabilityFlag.Sensitive) &&
+            !capabilityFlags.has(CapabilityFlag.Email) &&
+            !capabilityFlags.has(CapabilityFlag.Url) &&
+            !capabilityFlags.has(CapabilityFlag.Number) &&
+            !capabilityFlags.has(CapabilityFlag.Dialable)
+
+    internal fun onComposeKeyDispatched(act: String, states: UInt, code: Int) {
+        val imName = fcitx.runImmediately { inputMethodEntryCached.uniqueName }
+        tapToRevertTracker.onComposeKey(act, states, code, imName)
+    }
+
+    internal fun onBackspaceDispatched(isRepeat: Boolean) {
+        if (isCurrentlyComposing()) {
+            if (isRepeat) {
+                tapToRevertTracker.onComposingEditedNonLinearly()
+            } else {
+                tapToRevertTracker.onComposingBackspace(currentPreeditString())
+            }
+        } else {
+            tapToRevertTracker.clearPendingRevert()
+        }
+    }
+
+    internal fun onSymKeyDispatched(sym: Int) {
+        when (sym) {
+            FcitxKeyMapping.FcitxKey_Left,
+            FcitxKeyMapping.FcitxKey_Right,
+            FcitxKeyMapping.FcitxKey_Home,
+            FcitxKeyMapping.FcitxKey_End,
+            FcitxKeyMapping.FcitxKey_Delete,
+            FcitxKeyMapping.FcitxKey_KP_Delete -> {
+                if (isCurrentlyComposing()) {
+                    tapToRevertTracker.onComposingEditedNonLinearly()
+                } else {
+                    tapToRevertTracker.clearPendingRevert()
+                }
+            }
+            FcitxKeyMapping.FcitxKey_Escape -> {
+                tapToRevertTracker.onEditorContextChanged()
+            }
+            else -> {
+                if (!isCurrentlyComposing()) {
+                    tapToRevertTracker.clearPendingRevert()
+                }
+            }
+        }
+    }
+
+    internal fun onNonComposeActionDispatched() {
+        tapToRevertTracker.clearPendingRevert()
+    }
+
+    internal fun tryTapToRevert(isRepeat: Boolean): Boolean {
+        val ic = currentInputConnection ?: return false
+        val imName = fcitx.runImmediately { inputMethodEntryCached.uniqueName }
+        val beforeCursor = runCatching {
+            ic.getTextBeforeCursor(TapToRevertTracker.MAX_CODE_POINTS * 2 + 4, 0)?.toString()
+        }.getOrNull()
+        val pending = tapToRevertTracker.consumeIfEligible(
+            enabled = tapToRevertEnabled,
+            isComposing = isCurrentlyComposing(),
+            isRepeat = isRepeat,
+            imUniqueName = imName,
+            appPackage = currentAppPackage,
+            canRevertInField = canTapToRevertInCurrentField(),
+            hasSelection = selection.latest.isNotEmpty(),
+            textBeforeCursor = beforeCursor,
+            nowMs = SystemClock.uptimeMillis(),
+        ) ?: return false
+
+        selection.predictOffset(-pending.committedText.length)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            ic.deleteSurroundingTextInCodePoints(pending.codePointCount, 0)
+        } else {
+            ic.deleteSurroundingText(pending.committedText.length, 0)
+        }
+        postFcitxJob {
+            reset()
+            for (k in pending.keys) {
+                sendKey(k.act, k.states, k.code)
+            }
+        }
+        return true
     }
 
     fun sendCombinationKeyEvents(
@@ -879,6 +1014,21 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             }
             forceShowSelf()
         }
+        if (keyCode == KeyEvent.KEYCODE_DEL &&
+            !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed && !event.isShiftPressed
+        ) {
+            if (tryTapToRevert(isRepeat = event.repeatCount > 0)) {
+                return true
+            }
+            onBackspaceDispatched(isRepeat = event.repeatCount > 0)
+        } else if (!event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
+            val ch = event.unicodeChar.takeIf { it > 0 }?.toChar()
+            if (ch != null && (ch in 'a'..'z' || ch in 'A'..'Z' || ch == '\'' || ch == ';')) {
+                onComposeKeyDispatched(ch.toString(), KeyStates.fromKeyEvent(event).states, event.scanCode)
+            } else {
+                KeySym.fromKeyEvent(event)?.let { onSymKeyDispatched(it.sym) }
+            }
+        }
         return forwardKeyEvent(event) || super.onKeyDown(keyCode, event)
     }
 
@@ -963,6 +1113,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         // right cursor position, try to workaround this would simply introduce more bugs.
         selection.resetTo(attribute.initialSelStart, attribute.initialSelEnd)
         resetComposingState()
+        tapToRevertTracker.onEditorContextChanged()
+        hadComposingPreedit = false
         val attrPkg = attribute.packageName?.trim().orEmpty()
         val resolvedPkgChanged = attrPkg.isNotEmpty() && attrPkg != currentAppPackage
         if (resolvedPkgChanged) {
@@ -1132,9 +1284,13 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             selection.resetTo(newSelStart, newSelEnd)
         }
         // skip selection range update, we only care about selection cursor (zero width) here
-        if (newSelStart != newSelEnd) return
+        if (newSelStart != newSelEnd) {
+            tapToRevertTracker.clearPendingRevert()
+            return
+        }
         // do reset if composing is empty && input panel is not empty
         if (composing.isEmpty()) {
+            tapToRevertTracker.clearPendingRevert()
             LearningFeature.onCursorUpdate(this, newSelStart, newSelEnd)
             postFcitxJob {
                 if (!isEmpty()) {
@@ -1151,6 +1307,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             val position = newSelStart - composing.start
             // move fcitx cursor when cursor position changed
             if (position != composingText.cursor) {
+                tapToRevertTracker.onComposingEditedNonLinearly()
                 // cursor in InvokeActionEvent counts by "UTF-8 characters"
                 val codePointPosition = composingText.codePointCountUntil(position)
                 postFcitxJob {
@@ -1162,6 +1319,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         } else {
             Timber.d("handleCursorUpdate: focus out/in")
             resetComposingState()
+            tapToRevertTracker.onEditorContextChanged()
+            hadComposingPreedit = false
             // cursor outside composing range, finish composing as-is
             currentInputConnection?.finishComposingText()
             // `fcitx.reset()` here would commit preedit after new cursor position
@@ -1324,6 +1483,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             monitorCursorAnchor(false)
         }
         resetComposingState()
+        tapToRevertTracker.onEditorContextChanged()
+        hadComposingPreedit = false
         postFcitxJob {
             focusOutIn()
         }
@@ -1335,6 +1496,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     override fun onFinishInput() {
         Timber.d("onFinishInput")
         cancelVoiceInputOnPanelHidden()
+        tapToRevertTracker.onEditorContextChanged()
+        hadComposingPreedit = false
         LearningFeature.onFinishInput(this)
         postFcitxJob {
             focus(false)

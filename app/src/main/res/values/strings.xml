@@ -575,4 +575,6 @@
     <string name="phrase_entry_location">Common phrase button location</string>
     <string name="phrase_entry_toolbar">Toolbar</string>
     <string name="phrase_entry_more_menu">More menu</string>
+    <string name="tap_to_revert">Backspace re-edit</string>
+    <string name="tap_to_revert_summary">Tap backspace right after committing a phrase to delete it and restore pinyin for re-editing</string>
 </resources>

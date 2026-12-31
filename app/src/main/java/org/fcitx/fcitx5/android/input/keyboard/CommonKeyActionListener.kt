@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.core.FcitxAPI
+import org.fcitx.fcitx5.android.core.FcitxKeyMapping
 import org.fcitx.fcitx5.android.daemon.launchOnReady
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.input.broadcast.PreeditEmptyStateComponent
@@ -97,7 +98,12 @@ class CommonKeyActionListener :
                 is FcitxKeyAction -> {
                     val ch = action.act.firstOrNull()
                     val isComposeChar = action.act.length == 1 && ch != null &&
-                        (ch in 'a'..'z' || ch in 'A'..'Z' || ch == '\'')
+                        (ch in 'a'..'z' || ch in 'A'..'Z' || ch == '\'' || ch == ';')
+                    if (isComposeChar) {
+                        service.onComposeKeyDispatched(action.act, action.states.states, action.code)
+                    } else {
+                        service.onNonComposeActionDispatched()
+                    }
                     val postFn: (suspend FcitxAPI.() -> Unit) -> Unit = if (isComposeChar) {
                         { block -> service.postFcitxKeyJob(block) }
                     } else {
@@ -110,15 +116,26 @@ class CommonKeyActionListener :
                     }
                 }
                 is SymAction -> {
+                    if (action.sym.sym == FcitxKeyMapping.FcitxKey_BackSpace) {
+                        if (service.tryTapToRevert(isRepeat = action.isRepeat)) {
+                            return@KeyActionListener
+                        }
+                        service.onBackspaceDispatched(isRepeat = action.isRepeat)
+                    } else {
+                        service.onSymKeyDispatched(action.sym.sym)
+                    }
                     // Space / Return / Backspace / Arrows are NOT composing letter keys;
                     // route through postFcitxJob so `<letter> + Space` never suppresses rerank!
                     service.postFcitxJob {
                         sendKey(action.sym, action.states)
                     }
                 }
-                is CommitAction -> service.postFcitxJob {
-                    commitAndReset()
-                    service.lifecycleScope.launch { service.commitText(action.text) }
+                is CommitAction -> {
+                    service.onNonComposeActionDispatched()
+                    service.postFcitxJob {
+                        commitAndReset()
+                        service.lifecycleScope.launch { service.commitText(action.text) }
+                    }
                 }
                 is QuickPhraseAction -> service.postFcitxJob {
                     commitAndReset()

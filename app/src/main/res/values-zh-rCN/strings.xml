@@ -570,4 +570,6 @@
     <string name="phrase_entry_location">常用语入口位置</string>
     <string name="phrase_entry_toolbar">工具栏</string>
     <string name="phrase_entry_more_menu">更多菜单</string>
+    <string name="tap_to_revert">退格重新编辑</string>
+    <string name="tap_to_revert_summary">词组上屏后立即单点退格，删除整词并恢复原拼音重新选词</string>
 </resources>

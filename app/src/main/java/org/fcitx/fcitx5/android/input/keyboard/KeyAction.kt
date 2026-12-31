@@ -18,7 +18,11 @@ sealed class KeyAction {
         val tapData: TapSpatialData? = null
     ) : KeyAction()
 
-    data class SymAction(val sym: KeySym, val states: KeyStates = KeyStates.Virtual) : KeyAction()
+    data class SymAction(
+        val sym: KeySym,
+        val states: KeyStates = KeyStates.Virtual,
+        val isRepeat: Boolean = false,
+    ) : KeyAction()
 
     data class CommitAction(val text: String) : KeyAction()
 

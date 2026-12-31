@@ -225,6 +225,12 @@ class AppPrefs(internal val sharedPreferences: SharedPreferences) {
         )
         val spaceSwipeMoveCursor =
             switch(R.string.space_swipe_move_cursor, "space_swipe_move_cursor", true)
+        val tapToRevert = switch(
+            R.string.tap_to_revert,
+            "tap_to_revert",
+            true,
+            summary = R.string.tap_to_revert_summary
+        )
         val showLangSwitchKey =
             switch(R.string.show_lang_switch_key, "show_lang_switch_key", true)
         val langSwitchKeyBehavior = enumList(
