@@ -337,6 +337,18 @@ sealed interface MiuixPageState {
         val onToggleLogsExpanded: () -> Unit,
         val onSelectFilter: (Int) -> Unit,
     ) : MiuixPageState
+
+    data class EmbeddedView(
+        override val title: String,
+        val factory: (Context) -> View,
+    ) : MiuixPageState
+
+    data class TextDocument(
+        override val title: String,
+        val subtitle: String? = null,
+        val text: String,
+        val overflowMenu: List<MiuixMenuItem> = emptyList(),
+    ) : MiuixPageState
 }
 
 class SettingsNavKey(

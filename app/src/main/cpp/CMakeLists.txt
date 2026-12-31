@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# SPDX-FileCopyrightText: Copyright 2021-2026 Fcitx5 for Android Contributors
+# Modified by Chimioo (2026-12-24) under LGPL-2.1-or-later
 cmake_minimum_required(VERSION 3.18)
 
 project(fcitx5-android VERSION ${VERSION_NAME})
@@ -26,7 +29,7 @@ find_package(fcitx5-chinese-addons REQUIRED CONFIG)
 
 include("${FCITX_INSTALL_CMAKECONFIG_DIR}/Fcitx5Utils/Fcitx5CompilerSettings.cmake")
 
-option(MIO_ENABLE_SMART_LEARNING "Enable SmartQwerty and Smart Learning" OFF)
+option(MIO_ENABLE_SMART_LEARNING "Enable SmartQwerty and Smart Learning" ON)
 
 add_subdirectory(po)
 add_subdirectory(androidfrontend)

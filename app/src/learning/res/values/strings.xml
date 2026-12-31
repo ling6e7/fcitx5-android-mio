@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="candidate_rerank_indicator">Mark promoted candidates</string>
+    <string name="candidate_rerank_indicator_summary">Mark context-promoted suggestions with a dot</string>
+    <string name="candidate_rerank_conversation_context">Local conversation context</string>
+    <string name="candidate_rerank_conversation_context_summary">Use recent in-memory turns; paused in sensitive fields</string>
+    <string name="tap_to_revert">Tap Backspace to revert commit</string>
+    <string name="tap_to_revert_summary">Backspace immediately after commit to restore pinyin</string>
+    <string name="learning_dashboard">Smart Learning &amp; Habits</string>
+    <string name="learning_dashboard_summary">Learning history, suggestions, and calibration</string>
+    <string name="living_peer">Conversation</string>
+    <string name="living_peer_hint">Living profile for this editor</string>
+    <string name="living_peer_default">Default</string>
+    <string name="living_peer_number">Person %1$d</string>
+    <string name="living_peer_clear">Clear person %1$d in this app</string>
+    <string name="living_peer_confirm">Delete learned preferences</string>
+    <string name="living_peer_unavailable">Finish composing and enable Living in Pinyin</string>
+    <string name="modified_version_notice_summary">Modified Smart Learning Edition of fcitx5-android (not an official upstream build), licensed under LGPL-2.1-or-later. Includes modified forks of libime and fcitx5-chinese-addons (LGPL-2.1-or-later); bundled pinyin.lua is GPL-2.0-or-later.</string>
+</resources>

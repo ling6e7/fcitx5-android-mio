@@ -1,3 +1,8 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ * SPDX-FileCopyrightText: Copyright 2021-2026 Fcitx5 for Android Contributors
+ * Modified by Chimioo (2026-12-24) under LGPL-2.1-or-later
+ */
 pluginManagement {
     includeBuild("build-logic")
     repositories {
@@ -18,8 +23,10 @@ dependencyResolutionManagement {
 
 rootProject.name = "fcitx5-android"
 
+includeBuild("learning-ui")
 includeBuild("settings-ui")
 
+include(":learning-core")
 include(":lib:common")
 include(":lib:fcitx5")
 include(":lib:fcitx5-lua")
