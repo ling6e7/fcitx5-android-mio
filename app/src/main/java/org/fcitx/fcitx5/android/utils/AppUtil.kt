@@ -79,6 +79,9 @@ object AppUtil {
     fun launchMainToCommonPhrase(context: Context) =
         launchMainToDest(context, SettingsRoute.CommonPhrase)
 
+    fun launchMainToClipboard(context: Context) =
+        launchMainToDest(context, SettingsRoute.Clipboard)
+
     fun exit() {
         exitProcess(0)
     }
