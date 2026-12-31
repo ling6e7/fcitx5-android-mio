@@ -282,7 +282,9 @@ object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
             }
         }
         if (updateSystemClipboard) {
-            val transformed = runCatching { transformer?.invoke(text) }.getOrNull()
+            val transformed = withContext(Dispatchers.Default) {
+                runCatching { transformer?.invoke(text) }.getOrNull()
+            }
             withContext(Dispatchers.Main) {
                 try {
                     val currentSystemText = runCatching {

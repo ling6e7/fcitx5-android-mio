@@ -32,12 +32,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1124,7 +1128,11 @@ private fun RenderDialog(dialog: MiuixDialogState) {
 
         is MiuixDialogState.LiveEvalInput -> {
             var sample by remember(dialog) { mutableStateOf(dialog.initialValue) }
-            val resultText = remember(sample, dialog) { dialog.evaluator(sample) }
+            var resultText by remember(dialog) { mutableStateOf(dialog.evaluator(dialog.initialValue)) }
+            LaunchedEffect(sample, dialog) {
+                if (sample.isNotEmpty()) delay(120L)
+                resultText = withContext(Dispatchers.Default) { dialog.evaluator(sample) }
+            }
             WindowDialog(
                 show = true,
                 title = dialog.title,

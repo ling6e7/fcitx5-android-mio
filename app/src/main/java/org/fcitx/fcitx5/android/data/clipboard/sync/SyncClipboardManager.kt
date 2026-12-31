@@ -36,12 +36,6 @@ object SyncClipboardManager :
     @Volatile
     private var lastUploadedHash: String? = null
 
-    @Volatile
-    private var pendingRemoteText: String? = null
-
-    @Volatile
-    private var pendingRemoteTimestamp: Long = 0L
-
     private fun currentConfig(): SyncClipboardClient.Config? {
         if (!clipboardPrefs.clipboardListening.getValue()) return null
         if (clipboardPrefs.clipboardSyncProtocol.getValue() != ClipboardSyncProtocol.SyncClipboard) return null
@@ -53,10 +47,6 @@ object SyncClipboardManager :
             username = clipboardPrefs.syncClipboardUsername.getValue(),
             password = clipboardPrefs.syncClipboardPassword.getValue()
         )
-    }
-
-    fun markPendingRemoteText(text: String) {
-        ClipboardSyncCoordinator.markPendingRemoteText(text)
     }
 
     fun onLocalClipCaptured(entry: ClipboardEntry) {

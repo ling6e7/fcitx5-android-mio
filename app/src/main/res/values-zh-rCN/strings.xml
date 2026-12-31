@@ -473,6 +473,7 @@
     <string name="clipcascade_paused_toast">已暂停 ClipCascade 同步</string>
     <string name="clipcascade_resumed_toast">已恢复 ClipCascade 同步</string>
     <string name="clipcascade_queued_for_sync">已加入离线队列并触发重连</string>
+    <string name="clipcascade_push_failed_toast">未能发送或加入离线队列（内容过大或当前不可用）</string>
     <string name="clipcascade_blocked_toast">已拦截：%1$s</string>
     <string name="clipcascade_empty_local_clip">本地暂无可推送的文本</string>
     <string name="clipcascade_quiet_hours_blocked">当前处于静默时段，将在 %1$s 自动恢复</string>

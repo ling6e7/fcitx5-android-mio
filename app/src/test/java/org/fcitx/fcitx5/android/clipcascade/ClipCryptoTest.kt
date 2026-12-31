@@ -77,6 +77,49 @@ class ClipCryptoTest {
 
         val envelope = """{"nonce":"${Base64.encode(nonce16)}","ciphertext":"${Base64.encode(ct)}","tag":"${Base64.encode(tag)}"}"""
         assertArrayEquals(plain, ClipCrypto.decrypt(envelope, key))
+
+        // Verify pure-Kotlin NIST SP 800-38D fallback (used on Android Conscrypt for 16-byte nonces)
+        assertArrayEquals(plain, ClipCrypto.decryptAesGcmArbitraryNonceFallback(key, nonce16, ct, tag))
+    }
+
+    @Test
+    fun arbitraryNonceFallbackMatchesJdkFor12And16ByteNoncesAndMultiBlockData() {
+        val key = ClipCrypto.deriveKey("desktop", "secret-pass", "salt", 1_000)
+        val samples = listOf(
+            ByteArray(0),
+            "short".toByteArray(Charsets.UTF_8),
+            ("ClipCascade multi-block UTF-8 剪贴板同步 🚀 ".repeat(25)).toByteArray(Charsets.UTF_8)
+        )
+        for (nonceLen in intArrayOf(12, 16)) {
+            for (plain in samples) {
+                val nonce = ByteArray(nonceLen).also { SecureRandom().nextBytes(it) }
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, nonce))
+                val combined = cipher.doFinal(plain)
+                val ct = combined.copyOfRange(0, combined.size - 16)
+                val tag = combined.copyOfRange(combined.size - 16, combined.size)
+
+                assertArrayEquals(
+                    plain,
+                    ClipCrypto.decryptAesGcmArbitraryNonceFallback(key, nonce, ct, tag)
+                )
+            }
+        }
+    }
+
+    @Test(expected = javax.crypto.AEADBadTagException::class)
+    fun arbitraryNonceFallbackRejectsTamperedTag() {
+        val key = ClipCrypto.deriveKey("desktop", "secret-pass", "", 1_000)
+        val plain = "integrity check".toByteArray(Charsets.UTF_8)
+        val nonce16 = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, nonce16))
+        val combined = cipher.doFinal(plain)
+        val ct = combined.copyOfRange(0, combined.size - 16)
+        val tag = combined.copyOfRange(combined.size - 16, combined.size)
+        tag[0] = (tag[0].toInt() xor 0xFF).toByte()
+
+        ClipCrypto.decryptAesGcmArbitraryNonceFallback(key, nonce16, ct, tag)
     }
 
     @Test(expected = Exception::class)

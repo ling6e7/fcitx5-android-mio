@@ -6,9 +6,11 @@ package org.fcitx.fcitx5.android.data.clipboard.sync.clipcascade
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.security.InvalidAlgorithmParameterException
 import java.security.MessageDigest
 import java.security.NoSuchAlgorithmException
 import java.security.SecureRandom
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
@@ -142,9 +144,21 @@ object ClipCrypto {
             val combined = ByteArray(cipherText.size + tag.size)
             System.arraycopy(cipherText, 0, combined, 0, cipherText.size)
             System.arraycopy(tag, 0, combined, cipherText.size, tag.size)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(tag.size * 8, nonce))
-            return cipher.doFinal(combined)
+            return try {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(tag.size * 8, nonce))
+                cipher.doFinal(combined)
+            } catch (e: Exception) {
+                // Android Conscrypt/BoringSSL restricts AES/GCM/NoPadding to 12-byte IVs, while
+                // upstream ClipCascade desktop (PyCryptodome) defaults to 16-byte GCM nonces.
+                if (nonce.size != GCM_IV_LEN &&
+                    (e is InvalidAlgorithmParameterException || e is IllegalArgumentException)
+                ) {
+                    decryptAesGcmArbitraryNonceFallback(key, nonce, cipherText, tag)
+                } else {
+                    throw e
+                }
+            }
         }
         val combined = Base64.decode(trimmed.filterNot { it.isWhitespace() })
         require(combined.size > GCM_IV_LEN) { "Invalid encrypted payload" }
@@ -153,6 +167,128 @@ object ClipCrypto {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
         return cipher.doFinal(cipherText)
+    }
+
+    /**
+     * NIST SP 800-38D AES-GCM decrypt fallback supporting arbitrary nonce lengths (e.g. 16-byte
+     * PyCryptodome nonces on Android Conscrypt). Uses native AES/ECB/NoPadding block cipher.
+     */
+    internal fun decryptAesGcmArbitraryNonceFallback(
+        key: SecretKeySpec,
+        nonce: ByteArray,
+        cipherText: ByteArray,
+        tag: ByteArray
+    ): ByteArray {
+        require(nonce.isNotEmpty() && tag.size in 12..16) { "Invalid GCM parameters" }
+        val ecb = Cipher.getInstance("AES/ECB/NoPadding")
+        ecb.init(Cipher.ENCRYPT_MODE, key)
+
+        val h = ecb.doFinal(ByteArray(16))
+        val j0 = if (nonce.size == 12) {
+            ByteArray(16).also {
+                System.arraycopy(nonce, 0, it, 0, 12)
+                it[15] = 1
+            }
+        } else {
+            val s = (16 - (nonce.size % 16)) % 16
+            val buf = ByteArray(nonce.size + s + 16)
+            System.arraycopy(nonce, 0, buf, 0, nonce.size)
+            writeBe64(buf, buf.size - 8, nonce.size.toLong() * 8L)
+            ghash(h, buf)
+        }
+
+        // Compute GHASH over AAD (empty) || C || pad || len(AAD)=0 || len(C)
+        val cPad = (16 - (cipherText.size % 16)) % 16
+        val ghashInput = ByteArray(cipherText.size + cPad + 16)
+        System.arraycopy(cipherText, 0, ghashInput, 0, cipherText.size)
+        writeBe64(ghashInput, ghashInput.size - 8, cipherText.size.toLong() * 8L)
+        val sBlock = ghash(h, ghashInput)
+        val eJ0 = ecb.doFinal(j0)
+        val expectedFullTag = ByteArray(16) { i -> (sBlock[i].toInt() xor eJ0[i].toInt()).toByte() }
+        val expectedTag = expectedFullTag.copyOf(tag.size)
+        if (!MessageDigest.isEqual(expectedTag, tag)) {
+            throw AEADBadTagException("GCM authentication tag mismatch")
+        }
+
+        // GCTR decryption starting from inc32(J0)
+        val plain = ByteArray(cipherText.size)
+        val counter = j0.copyOf()
+        var offset = 0
+        while (offset < cipherText.size) {
+            inc32(counter)
+            val keystream = ecb.doFinal(counter)
+            val blockLen = minOf(16, cipherText.size - offset)
+            for (i in 0 until blockLen) {
+                plain[offset + i] = (cipherText[offset + i].toInt() xor keystream[i].toInt()).toByte()
+            }
+            offset += blockLen
+        }
+        return plain
+    }
+
+    private fun inc32(block: ByteArray) {
+        for (i in 15 downTo 12) {
+            val next = (block[i].toInt() and 0xFF) + 1
+            block[i] = next.toByte()
+            if (next <= 0xFF) break
+        }
+    }
+
+    private fun writeBe64(dst: ByteArray, offset: Int, value: Long) {
+        for (i in 0 until 8) {
+            dst[offset + i] = (value ushr (56 - i * 8)).toByte()
+        }
+    }
+
+    private fun ghash(h: ByteArray, data: ByteArray): ByteArray {
+        var y = ByteArray(16)
+        var offset = 0
+        while (offset < data.size) {
+            for (i in 0 until 16) {
+                y[i] = (y[i].toInt() xor data[offset + i].toInt()).toByte()
+            }
+            y = gf128Mul(y, h)
+            offset += 16
+        }
+        return y
+    }
+
+    private fun gf128Mul(x: ByteArray, y: ByteArray): ByteArray {
+        var zHi = 0L
+        var zLo = 0L
+        var vHi = readBe64(y, 0)
+        var vLo = readBe64(y, 8)
+        val xHi = readBe64(x, 0)
+        val xLo = readBe64(x, 8)
+        for (bit in 0 until 128) {
+            val xBit = if (bit < 64) {
+                (xHi ushr (63 - bit)) and 1L
+            } else {
+                (xLo ushr (127 - bit)) and 1L
+            }
+            if (xBit != 0L) {
+                zHi = zHi xor vHi
+                zLo = zLo xor vLo
+            }
+            val lsb = vLo and 1L
+            vLo = (vLo ushr 1) or (vHi shl 63)
+            vHi = vHi ushr 1
+            if (lsb != 0L) {
+                vHi = vHi xor (0xE1L shl 56)
+            }
+        }
+        val out = ByteArray(16)
+        writeBe64(out, 0, zHi)
+        writeBe64(out, 8, zLo)
+        return out
+    }
+
+    private fun readBe64(src: ByteArray, offset: Int): Long {
+        var v = 0L
+        for (i in 0 until 8) {
+            v = (v shl 8) or (src[offset + i].toLong() and 0xFFL)
+        }
+        return v
     }
 
     fun encodePemCertificate(derBytes: ByteArray): String {

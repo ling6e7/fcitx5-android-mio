@@ -21,9 +21,19 @@
 }
 
 # Keep ClipCascade kotlinx.serialization models & serializers
--keep,includedescriptorclasses class org.fcitx.fcitx5.android.data.clipboard.sync.clipcascade.** { *; }
--keepclassmembers class org.fcitx.fcitx5.android.data.clipboard.sync.clipcascade.** {
+-keep,includedescriptorclasses class org.fcitx.fcitx5.android.data.clipboard.sync.clipcascade.ClipCascadeCustomHeader,
+    org.fcitx.fcitx5.android.data.clipboard.sync.clipcascade.ClipCascadeRegexRule,
+    org.fcitx.fcitx5.android.data.clipboard.sync.clipcascade.WireClipboardMetadata,
+    org.fcitx.fcitx5.android.data.clipboard.sync.clipcascade.WireClipboardMessage,
+    org.fcitx.fcitx5.android.data.clipboard.sync.clipcascade.EncryptedEnvelope,
+    org.fcitx.fcitx5.android.data.clipboard.sync.clipcascade.PersistedCookie {
+    *;
+}
+-keep,includedescriptorclasses class org.fcitx.fcitx5.android.data.clipboard.sync.clipcascade.*$Companion {
     *** serializer();
+}
+-keep,includedescriptorclasses class org.fcitx.fcitx5.android.data.clipboard.sync.clipcascade.*$$serializer {
+    *;
 }
 
 # remove kotlin null checks

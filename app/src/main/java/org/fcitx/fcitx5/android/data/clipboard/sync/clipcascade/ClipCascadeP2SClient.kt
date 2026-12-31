@@ -90,6 +90,7 @@ internal interface CookiePersistenceAdapter {
 class ClipCascadeP2SClient internal constructor(
     private val scope: CoroutineScope,
     private val cookiePersistence: CookiePersistenceAdapter,
+    private val settingsProvider: () -> ClipCascadeSettings? = { null },
     private val onConnected: () -> Unit = {},
     private val onPayloadReceived: (String, () -> Boolean) -> Unit,
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
@@ -111,6 +112,7 @@ class ClipCascadeP2SClient internal constructor(
 
             override fun clear() = settingsStore.clearEncryptedCookies()
         },
+        settingsProvider = { settingsStore.settings.value },
         onConnected = onConnected,
         onPayloadReceived = onPayloadReceived
     )
@@ -621,70 +623,24 @@ class ClipCascadeP2SClient internal constructor(
 
         var tempSocket: WebSocket? = null
         try {
-            // Step 1: GET /login
-            val getReq = Request.Builder()
-                .url("$baseUrl/login")
-                .applyCustomHeaders(settings)
-                .build()
-            var csrfToken: String? = null
-            var useSha3_512 = true
-            shortClient.newCall(getReq).execute().use { resp ->
-                if (!resp.isSuccessful && resp.code !in 300..399) {
-                    return@withContext Result.failure(IllegalStateException("GET /login failed (HTTP ${resp.code})"))
-                }
-                val html = resp.body?.string().orEmpty()
-                csrfToken = extractCsrfToken(html)
-                useSha3_512 = html.contains("sha3_512", ignoreCase = true)
+            val loginResult = authenticateSession(
+                client = shortClient,
+                baseUrl = baseUrl,
+                settings = settings,
+                pw = settings.password,
+                isCurrent = { true },
+                onClearCookies = { tempStore.clear() },
+                recordRttOnProbe = false
+            )
+            when (loginResult.outcome) {
+                LoginOutcome.AUTHENTICATED -> Unit
+                LoginOutcome.AUTH_FAILED ->
+                    return@withContext Result.failure(IllegalStateException(loginResult.detail ?: "Authentication failed"))
+                LoginOutcome.TRANSIENT_FAILURE ->
+                    return@withContext Result.failure(IllegalStateException(loginResult.detail ?: "Login request failed"))
             }
 
-            // Step 2: POST /login
-            val submittedPassword = if (useSha3_512) ClipCrypto.sha3_512Hex(settings.password) else settings.password
-            val formBuilder = FormBody.Builder()
-                .add("username", settings.username)
-                .add("password", submittedPassword)
-            if (!csrfToken.isNullOrBlank()) {
-                formBuilder.add("_csrf", csrfToken!!)
-            }
-            val postReq = Request.Builder()
-                .url("$baseUrl/login")
-                .post(formBuilder.build())
-                .applyCustomHeaders(settings)
-                .build()
-            shortClient.newCall(postReq).execute().use { resp ->
-                val targetUrl = if (resp.code in 300..399) {
-                    resp.header("Location")?.let { resp.request.url.resolve(it) } ?: resp.request.url
-                } else {
-                    resp.request.url
-                }
-                val ok = (resp.isSuccessful || resp.code in 300..399) &&
-                    !targetUrl.isLoginPage() &&
-                    !targetUrl.encodedPath.trimEnd('/').endsWith("/error", ignoreCase = true) &&
-                    "error" !in targetUrl.queryParameterNames
-                if (!ok) {
-                    return@withContext Result.failure(
-                        IllegalStateException("Authentication failed (HTTP ${resp.code})")
-                    )
-                }
-            }
-
-            // Step 3: Verify /whoami
-            val whoamiReq = Request.Builder()
-                .url("$baseUrl/whoami")
-                .applyCustomHeaders(settings)
-                .build()
-            shortClient.newCall(whoamiReq).execute().use { resp ->
-                if (resp.code == 401 || resp.code == 403) {
-                    return@withContext Result.failure(IllegalStateException("Authentication failed (HTTP ${resp.code})"))
-                }
-                if (resp.code == 200) {
-                    val body = resp.body?.string().orEmpty()
-                    if (resp.request.url.isLoginPage() || !sessionMatchesUser(body, settings.username)) {
-                        return@withContext Result.failure(IllegalStateException("/whoami user mismatch"))
-                    }
-                }
-            }
-
-            // Step 4: Verify WebSocket + STOMP CONNECT -> CONNECTED -> DISCONNECT
+            // Verify WebSocket + STOMP CONNECT -> CONNECTED -> DISCONNECT
             val wsPath = settings.normalizedWsPath()
             val wsUrl = baseUrl
                 .replaceFirst("https://", "wss://", ignoreCase = true)
@@ -884,7 +840,7 @@ class ClipCascadeP2SClient internal constructor(
         }
     }
 
-    private fun scheduleReconnect(settings: ClipCascadeSettings, gen: Long) {
+    private fun scheduleReconnect(fallbackSettings: ClipCascadeSettings, gen: Long) {
         synchronized(socketLock) {
             if (gen != connectGeneration.get()) return
             val currentState = _connectionState.value
@@ -894,20 +850,21 @@ class ClipCascadeP2SClient internal constructor(
             ) {
                 return
             }
-            if (ReconnectBackoff.shouldStopRetrying(settings.maxRetries, retryAttempt.get())) {
+            val latest = settingsProvider() ?: fallbackSettings
+            if (ReconnectBackoff.shouldStopRetrying(latest.maxRetries, retryAttempt.get())) {
                 _connectionState.value = ClipCascadeConnectionState.PAUSED
                 ClipCascadeDiagnosticLogger.log(
                     ClipCascadeLogCategory.WARN,
-                    "Max retries reached (${settings.maxRetries}); auto-reconnect paused"
+                    "Max retries reached (${latest.maxRetries}); auto-reconnect paused"
                 )
                 return
             }
             _connectionState.value = ClipCascadeConnectionState.RECONNECTING
             val attempt = retryAttempt.getAndIncrement()
             val delaySec = ReconnectBackoff.nextDelaySeconds(
-                mode = settings.backoffMode,
-                initialRetrySec = settings.initialRetrySec,
-                maxRetrySec = settings.maxRetrySec,
+                mode = latest.backoffMode,
+                initialRetrySec = latest.initialRetrySec,
+                maxRetrySec = latest.maxRetrySec,
                 retryAttempt = attempt
             )
             ClipCascadeDiagnosticLogger.log(
@@ -918,11 +875,17 @@ class ClipCascadeP2SClient internal constructor(
             reconnectJob = scope.launch {
                 delay(delaySec * 1_000L)
                 if (gen == connectGeneration.get()) {
-                    connect(settings)
+                    val target = settingsProvider() ?: latest
+                    connect(target)
                 }
             }
         }
     }
+
+    private data class AuthResult(
+        val outcome: LoginOutcome,
+        val detail: String? = null
+    )
 
     private fun performCsrfLogin(
         client: OkHttpClient,
@@ -932,29 +895,58 @@ class ClipCascadeP2SClient internal constructor(
         gen: Long,
         ownerFingerprint: String
     ): LoginOutcome {
+        val host = baseUrl.toHttpUrlOrNull()?.host
+        val result = authenticateSession(
+            client = client,
+            baseUrl = baseUrl,
+            settings = settings,
+            pw = pw,
+            isCurrent = { gen == connectGeneration.get() },
+            onClearCookies = { clearCookiesForHost(host, gen, ownerFingerprint) },
+            recordRttOnProbe = true,
+            probeGen = gen
+        )
+        if (result.outcome != LoginOutcome.AUTHENTICATED && !result.detail.isNullOrBlank()) {
+            ClipCascadeDiagnosticLogger.log(ClipCascadeLogCategory.WARN, result.detail)
+        }
+        return result.outcome
+    }
+
+    private fun authenticateSession(
+        client: OkHttpClient,
+        baseUrl: String,
+        settings: ClipCascadeSettings,
+        pw: String,
+        isCurrent: () -> Boolean,
+        onClearCookies: () -> Unit,
+        recordRttOnProbe: Boolean,
+        probeGen: Long = -1L
+    ): AuthResult {
         return runCatching {
-            val host = baseUrl.toHttpUrlOrNull()?.host
-            val probeUrl = "$baseUrl/whoami".toHttpUrlOrNull() ?: return LoginOutcome.TRANSIENT_FAILURE
+            val probeUrl = "$baseUrl/whoami".toHttpUrlOrNull()
+                ?: return AuthResult(LoginOutcome.TRANSIENT_FAILURE, "Invalid server URL")
             if (client.cookieJar.loadForRequest(probeUrl).isNotEmpty()) {
-                when (probeSessionAuthenticated(client, baseUrl, settings, gen)) {
-                    SessionProbeResult.AUTHENTICATED -> return LoginOutcome.AUTHENTICATED
+                when (probeSessionAuthenticated(client, baseUrl, settings, probeGen, recordRttOnProbe)) {
+                    SessionProbeResult.AUTHENTICATED -> return AuthResult(LoginOutcome.AUTHENTICATED)
                     SessionProbeResult.UNAUTHENTICATED -> {
-                        clearCookiesForHost(host, gen, ownerFingerprint)
+                        onClearCookies()
                         ClipCascadeDiagnosticLogger.log(
                             ClipCascadeLogCategory.WARN,
                             "Cached session cookie expired; cleared"
                         )
                     }
                     SessionProbeResult.UNAVAILABLE -> {
-                        if (pw.isBlank()) return LoginOutcome.TRANSIENT_FAILURE
+                        if (pw.isBlank()) {
+                            return AuthResult(LoginOutcome.TRANSIENT_FAILURE, "Server unavailable")
+                        }
                     }
                 }
             }
             if (pw.isBlank()) {
-                return LoginOutcome.AUTH_FAILED
+                return AuthResult(LoginOutcome.AUTH_FAILED, "Password is empty")
             }
-            if (gen != connectGeneration.get()) {
-                return LoginOutcome.TRANSIENT_FAILURE
+            if (!isCurrent()) {
+                return AuthResult(LoginOutcome.TRANSIENT_FAILURE)
             }
 
             val getReq = Request.Builder()
@@ -964,10 +956,10 @@ class ClipCascadeP2SClient internal constructor(
             var csrfToken: String? = null
             var useSha3_512 = true
             var alreadyLoggedIn = false
-            var serverError = false
+            var getFailureDetail: String? = null
             client.newCall(getReq).execute().use { resp ->
                 if (resp.code in 500..599) {
-                    serverError = true
+                    getFailureDetail = "GET /login failed (HTTP ${resp.code})"
                 } else {
                     val html = resp.body?.string().orEmpty()
                     if (resp.isSuccessful && !resp.request.url.isLoginPage() && !html.contains("loginForm")) {
@@ -978,12 +970,16 @@ class ClipCascadeP2SClient internal constructor(
                     }
                 }
             }
-            if (serverError) return LoginOutcome.TRANSIENT_FAILURE
-            if (alreadyLoggedIn && probeSessionAuthenticated(client, baseUrl, settings, gen) != SessionProbeResult.UNAUTHENTICATED) {
-                return LoginOutcome.AUTHENTICATED
+            if (getFailureDetail != null) {
+                return AuthResult(LoginOutcome.TRANSIENT_FAILURE, getFailureDetail)
+            }
+            if (alreadyLoggedIn &&
+                probeSessionAuthenticated(client, baseUrl, settings, probeGen, recordRttOnProbe) != SessionProbeResult.UNAUTHENTICATED
+            ) {
+                return AuthResult(LoginOutcome.AUTHENTICATED)
             }
 
-            if (gen != connectGeneration.get()) return LoginOutcome.TRANSIENT_FAILURE
+            if (!isCurrent()) return AuthResult(LoginOutcome.TRANSIENT_FAILURE)
             val submittedPassword = if (useSha3_512) ClipCrypto.sha3_512Hex(pw) else pw
             val formBuilder = FormBody.Builder()
                 .add("username", settings.username)
@@ -998,7 +994,7 @@ class ClipCascadeP2SClient internal constructor(
                 .applyCustomHeaders(settings)
                 .build()
 
-            var postOutcome = LoginOutcome.AUTHENTICATED
+            var postResult = AuthResult(LoginOutcome.AUTHENTICATED)
             client.newCall(postReq).execute().use { resp ->
                 val targetUrl = if (resp.code in 300..399) {
                     resp.header("Location")?.let { resp.request.url.resolve(it) } ?: resp.request.url
@@ -1007,13 +1003,15 @@ class ClipCascadeP2SClient internal constructor(
                 }
                 when {
                     resp.code in 500..599 -> {
-                        postOutcome = LoginOutcome.TRANSIENT_FAILURE
+                        postResult = AuthResult(
+                            LoginOutcome.TRANSIENT_FAILURE,
+                            "Login server error (HTTP ${resp.code})"
+                        )
                     }
                     resp.code == 401 || resp.code == 403 ||
                         (targetUrl.isLoginPage() && "error" in targetUrl.queryParameterNames) -> {
-                        postOutcome = LoginOutcome.AUTH_FAILED
-                        ClipCascadeDiagnosticLogger.log(
-                            ClipCascadeLogCategory.WARN,
+                        postResult = AuthResult(
+                            LoginOutcome.AUTH_FAILED,
                             "Login rejected by server (HTTP ${resp.code}, path=${targetUrl.encodedPath})"
                         )
                     }
@@ -1021,38 +1019,33 @@ class ClipCascadeP2SClient internal constructor(
                         !targetUrl.isLoginPage() &&
                         !targetUrl.encodedPath.trimEnd('/').endsWith("/error", ignoreCase = true) &&
                         "error" !in targetUrl.queryParameterNames) -> {
-                        postOutcome = LoginOutcome.TRANSIENT_FAILURE
-                        ClipCascadeDiagnosticLogger.log(
-                            ClipCascadeLogCategory.WARN,
+                        postResult = AuthResult(
+                            LoginOutcome.TRANSIENT_FAILURE,
                             "Unexpected login response (HTTP ${resp.code}, path=${targetUrl.encodedPath})"
                         )
                     }
                 }
             }
-            if (postOutcome != LoginOutcome.AUTHENTICATED) {
-                if (postOutcome == LoginOutcome.AUTH_FAILED) {
-                    clearCookiesForHost(host, gen, ownerFingerprint)
+            if (postResult.outcome != LoginOutcome.AUTHENTICATED) {
+                if (postResult.outcome == LoginOutcome.AUTH_FAILED) {
+                    onClearCookies()
                 }
-                return postOutcome
+                return postResult
             }
 
-            return when (probeSessionAuthenticated(client, baseUrl, settings, gen)) {
+            return when (probeSessionAuthenticated(client, baseUrl, settings, probeGen, recordRttOnProbe)) {
                 SessionProbeResult.UNAUTHENTICATED -> {
-                    clearCookiesForHost(host, gen, ownerFingerprint)
-                    ClipCascadeDiagnosticLogger.log(
-                        ClipCascadeLogCategory.WARN,
-                        "Post-login /whoami verification failed"
-                    )
-                    LoginOutcome.AUTH_FAILED
+                    onClearCookies()
+                    AuthResult(LoginOutcome.AUTH_FAILED, "Post-login /whoami verification failed")
                 }
-                SessionProbeResult.AUTHENTICATED, SessionProbeResult.UNAVAILABLE -> LoginOutcome.AUTHENTICATED
+                SessionProbeResult.AUTHENTICATED, SessionProbeResult.UNAVAILABLE ->
+                    AuthResult(LoginOutcome.AUTHENTICATED)
             }
         }.getOrElse { err ->
-            ClipCascadeDiagnosticLogger.log(
-                ClipCascadeLogCategory.WARN,
+            AuthResult(
+                LoginOutcome.TRANSIENT_FAILURE,
                 "Login request error: ${err.message ?: err.javaClass.simpleName}"
             )
-            LoginOutcome.TRANSIENT_FAILURE
         }
     }
 
@@ -1070,7 +1063,8 @@ class ClipCascadeP2SClient internal constructor(
         client: OkHttpClient,
         baseUrl: String,
         settings: ClipCascadeSettings,
-        gen: Long
+        gen: Long,
+        recordRtt: Boolean = true
     ): SessionProbeResult {
         return runCatching {
             val req = Request.Builder()
@@ -1103,7 +1097,7 @@ class ClipCascadeP2SClient internal constructor(
                     else -> SessionProbeResult.UNAVAILABLE
                 }
             }
-            if (result == SessionProbeResult.AUTHENTICATED) {
+            if (recordRtt && result == SessionProbeResult.AUTHENTICATED) {
                 val elapsedMs = (clock() - startedMs).coerceAtLeast(0L)
                 synchronized(socketLock) {
                     if (gen == connectGeneration.get() &&

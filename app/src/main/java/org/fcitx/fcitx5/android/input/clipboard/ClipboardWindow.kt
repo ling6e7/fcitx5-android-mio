@@ -452,6 +452,9 @@ private var categoryDialog: AlertDialog? = null
                         ClipCascadeManager.reconnectNow()
                         showStatusSnackbar(context.getString(R.string.clipcascade_queued_for_sync))
                     }
+                    ClipCascadeManager.PushOutcome.Failed -> {
+                        showStatusSnackbar(context.getString(R.string.clipcascade_push_failed_toast))
+                    }
                     is ClipCascadeManager.PushOutcome.Blocked -> {
                         showStatusSnackbar(
                             context.getString(R.string.clipcascade_blocked_toast, outcome.reason)

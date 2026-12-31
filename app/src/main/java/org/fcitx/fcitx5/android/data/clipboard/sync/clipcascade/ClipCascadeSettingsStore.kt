@@ -155,11 +155,13 @@ class ClipCascadeSettingsStore(context: Context) {
             val next = prev.copy(
                 serverUrl = "",
                 username = "",
-                password = ""
+                password = "",
+                customHeaders = emptyList()
             )
             persistSettingsLocked(prev, next)
             secretPrefs.edit()
                 .remove(KEY_PASSWORD_ENC)
+                .remove(KEY_CUSTOM_HEADERS_ENC)
                 .remove(KEY_DERIVED_KEY_SPEC)
                 .remove(KEY_DERIVED_KEY_ENC)
                 .remove(KEY_COOKIES_ENC)

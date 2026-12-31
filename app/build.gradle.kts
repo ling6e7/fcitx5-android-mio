@@ -53,10 +53,6 @@ android {
         @Suppress("UnstableApiUsage")
         generateLocaleConfig = true
     }
-
-    testOptions {
-        unitTests.isReturnDefaultValues = true
-    }
 }
 
 fcitxComponent {

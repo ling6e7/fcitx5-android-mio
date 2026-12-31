@@ -478,6 +478,7 @@
     <string name="clipcascade_paused_toast">ClipCascade sync paused</string>
     <string name="clipcascade_resumed_toast">ClipCascade sync resumed</string>
     <string name="clipcascade_queued_for_sync">Queued in offline outbox; reconnecting…</string>
+    <string name="clipcascade_push_failed_toast">Failed to push or queue clipboard (too large or unavailable)</string>
     <string name="clipcascade_blocked_toast">Skipped: %1$s</string>
     <string name="clipcascade_empty_local_clip">No local text available to push</string>
     <string name="clipcascade_quiet_hours_blocked">Quiet hours active until %1$s</string>

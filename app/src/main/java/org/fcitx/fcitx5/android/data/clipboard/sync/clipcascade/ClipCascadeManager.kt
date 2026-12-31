@@ -52,10 +52,17 @@ object ClipCascadeManager {
     sealed class PushOutcome {
         data object Sent : PushOutcome()
         data object Queued : PushOutcome()
+        data object Failed : PushOutcome()
         data class Blocked(val reason: String) : PushOutcome()
         data object Empty : PushOutcome()
         data object NotConfigured : PushOutcome()
         data class QuietHours(val endLabel: String) : PushOutcome()
+    }
+
+    private enum class SendOutcome {
+        SENT,
+        QUEUED,
+        FAILED
     }
 
     private const val DEDUP_WINDOW_MS = 2_000L
@@ -82,8 +89,11 @@ object ClipCascadeManager {
     private val initialized = AtomicBoolean(false)
     private lateinit var appContext: Context
     private lateinit var settingsStore: ClipCascadeSettingsStore
-    private lateinit var outboxDb: ClipCascadeOutboxDb
+    private val outboxDb: ClipCascadeOutboxDb by lazy { ClipCascadeOutboxDb(appContext) }
     private lateinit var p2sClient: ClipCascadeP2SClient
+    private val outboxPendingCountFallback = MutableStateFlow(0)
+    @Volatile
+    private var outboxDbInitialized = false
 
     private val _pausedByQuietHours = MutableStateFlow(false)
     val pausedByQuietHours: StateFlow<Boolean> = _pausedByQuietHours.asStateFlow()
@@ -189,7 +199,17 @@ object ClipCascadeManager {
         get() = p2sClient.lastError
 
     val pendingOutboxCount: StateFlow<Int>
-        get() = outboxDb.pendingCount
+        get() = if (outboxDbInitialized || (initialized.get() && settingsStore.settings.value.enabled)) {
+            ensureOutboxDb().pendingCount
+        } else {
+            outboxPendingCountFallback.asStateFlow()
+        }
+
+    private fun ensureOutboxDb(): ClipCascadeOutboxDb {
+        val db = outboxDb
+        outboxDbInitialized = true
+        return db
+    }
 
     val keystoreUnavailable: StateFlow<Boolean>
         get() = settingsStore.keystoreUnavailable
@@ -203,13 +223,14 @@ object ClipCascadeManager {
 
         appContext = context.applicationContext
         settingsStore = ClipCascadeSettingsStore(appContext)
-        outboxDb = ClipCascadeOutboxDb(appContext)
         p2sClient = ClipCascadeP2SClient(
             scope = scope,
             settingsStore = settingsStore,
             onConnected = {
                 scope.launch {
-                    flushOfflineOutbox()
+                    if (settingsStore.settings.value.autoUpload) {
+                        flushOfflineOutbox()
+                    }
                 }
             },
             onPayloadReceived = { rawBody, isCurrent ->
@@ -223,10 +244,14 @@ object ClipCascadeManager {
 
         scope.launch {
             settingsStore.settings
-                .map { ClipCascadeFilter.outboxOwner(it) }
+                .map { it.enabled to ClipCascadeFilter.outboxOwner(it) }
                 .distinctUntilChanged()
-                .collect { owner ->
-                    outboxDb.setActiveOwner(owner)
+                .collect { (enabled, owner) ->
+                    if (enabled || outboxDbInitialized) {
+                        withContext(Dispatchers.IO) {
+                            ensureOutboxDb().setActiveOwner(owner)
+                        }
+                    }
                 }
         }
 
@@ -247,7 +272,8 @@ object ClipCascadeManager {
                 .collect {
                     if (isActive()) {
                         ensureDerivedKey()
-                        if (p2sClient.connectionState.value == ClipCascadeConnectionState.CONNECTED &&
+                        if (settingsStore.settings.value.autoUpload &&
+                            p2sClient.connectionState.value == ClipCascadeConnectionState.CONNECTED &&
                             (!settingsStore.settings.value.e2eeEnabled || derivedAesKey != null)
                         ) {
                             flushOfflineOutbox()
@@ -310,16 +336,26 @@ object ClipCascadeManager {
     ): ClipCascadeSettings {
         if (!initialized.get()) return ClipCascadeSettings()
         val prev = settingsStore.settings.value
-        val next = settingsStore.update(transform)
+        val candidate = transform(prev)
 
-        val cryptoChanged = !ClipCascadeFilter.isSameSyncCryptoContext(prev, next) || prev.password != next.password
+        val cryptoChanged = !ClipCascadeFilter.isSameSyncCryptoContext(prev, candidate) ||
+            prev.password != candidate.password
         if (cryptoChanged) {
+            // Bump revision & clear key BEFORE emitting updated settings so collectors on
+            // Dispatchers.Main.immediate derive with the new revision instead of discarding it.
             sessionRevision++
             derivedAesKey = null
             lastDerivedKeySpec = ""
         }
 
-        val connectionParamChanged = prev.normalizedBaseUrl() != next.normalizedBaseUrl() ||
+        val next = settingsStore.update { candidate }
+
+        val prevUrl = prev.normalizedBaseUrl()
+        val nextUrl = next.normalizedBaseUrl()
+        val switchedToDifferentServer = prevUrl.isNotBlank() && nextUrl.isNotBlank() && prevUrl != nextUrl
+        val configuredChanged = prev.isConfigured() != next.isConfigured()
+
+        val connectionParamChanged = prevUrl != nextUrl ||
             prev.normalizedWsPath() != next.normalizedWsPath() ||
             prev.username != next.username ||
             prev.password != next.password ||
@@ -328,12 +364,23 @@ object ClipCascadeManager {
             prev.heartbeatSec != next.heartbeatSec ||
             prev.connectTimeoutSec != next.connectTimeoutSec
 
-        if (prev.enabled != next.enabled) {
-            syncLifecycleWithPrefs()
-        } else if (isActive() && (reconnectIfChanged || connectionParamChanged)) {
-            connectOrPauseForQuietHours(next, clearCookiesFirst = prev.username != next.username || prev.password != next.password)
-        } else if (!isActive()) {
-            stopEnginePreservingCredentials()
+        when {
+            prev.enabled != next.enabled || configuredChanged -> {
+                syncLifecycleWithPrefs()
+            }
+            switchedToDifferentServer && isActive() -> {
+                // Do not automatically send previous credentials/headers to a newly edited host.
+                p2sClient.pause("Server URL changed; verify credentials and reconnect manually")
+            }
+            isActive() && (reconnectIfChanged || connectionParamChanged) -> {
+                connectOrPauseForQuietHours(
+                    next,
+                    clearCookiesFirst = prev.username != next.username || prev.password != next.password
+                )
+            }
+            !isActive() -> {
+                stopEnginePreservingCredentials()
+            }
         }
         return next
     }
@@ -470,8 +517,10 @@ object ClipCascadeManager {
         p2sClient.disconnectAndClear()
         settingsStore.clearCredentialsAndSession()
         scope.launch(Dispatchers.IO) {
-            outboxFlushMutex.withLock {
-                outboxDb.clearAll()
+            if (outboxDbInitialized) {
+                outboxFlushMutex.withLock {
+                    ensureOutboxDb().clearAll()
+                }
             }
         }
         ClipCascadeDiagnosticLogger.log(
@@ -534,7 +583,7 @@ object ClipCascadeManager {
         }
         val cur = settingsStore.settings.value
         if (!cur.isConfigured() || !cur.autoUpload) return
-        if (quietBlocksSync(cur)) return
+        if (quietBlocksSync(cur) || isPaused()) return
 
         val text = entry.text
         if (text.isBlank()) return
@@ -586,8 +635,11 @@ object ClipCascadeManager {
         val rawHash = ClipCrypto.sha256Hex(candidateText)
         lastPushedHash = rawHash
         lastPushedAtMs = System.currentTimeMillis()
-        val sent = dispatchValidatedText(candidateText, rawHash, cur)
-        return if (sent) PushOutcome.Sent else PushOutcome.Queued
+        return when (dispatchValidatedText(candidateText, rawHash, cur, allowWhilePaused = true)) {
+            SendOutcome.SENT -> PushOutcome.Sent
+            SendOutcome.QUEUED -> PushOutcome.Queued
+            SendOutcome.FAILED -> PushOutcome.Failed
+        }
     }
 
     private suspend fun readSystemPrimaryTextOrNull(context: Context): String? =
@@ -623,7 +675,7 @@ object ClipCascadeManager {
         val owner = ClipCascadeFilter.outboxOwner(settingsStore.settings.value)
         scope.launch(Dispatchers.IO) {
             outboxFlushMutex.withLock {
-                outboxDb.clearOwner(owner)
+                ensureOutboxDb().clearOwner(owner)
             }
             ClipCascadeDiagnosticLogger.log(ClipCascadeLogCategory.SYNC, "Cleared offline outbox")
         }
@@ -866,31 +918,40 @@ object ClipCascadeManager {
     private suspend fun dispatchValidatedText(
         text: String,
         rawHash: String,
-        snapshot: ClipCascadeSettings
-    ): Boolean {
+        snapshot: ClipCascadeSettings,
+        allowWhilePaused: Boolean = false
+    ): SendOutcome {
         val bytes = text.toByteArray(Charsets.UTF_8).size.toLong()
         val revision = sessionRevision
         val owner = ClipCascadeFilter.outboxOwner(snapshot)
         val current = settingsStore.settings.value
-        if (!isActive() || owner != ClipCascadeFilter.outboxOwner(current) || quietBlocksSync(current)) {
-            return false
+        if (!isActive() ||
+            owner != ClipCascadeFilter.outboxOwner(current) ||
+            quietBlocksSync(current) ||
+            (!allowWhilePaused && isPaused())
+        ) {
+            return SendOutcome.FAILED
         }
         if (current.e2eeEnabled && derivedAesKey == null) {
             ensureDerivedKey()
         }
         val sent = sendTextOverWire(text, bytes, settingsStore.settings.value)
-        if (revision != sessionRevision || quietBlocksSync(settingsStore.settings.value)) return false
+        if (revision != sessionRevision || quietBlocksSync(settingsStore.settings.value)) {
+            return SendOutcome.FAILED
+        }
         lastPushedHash = rawHash
         lastPushedAtMs = System.currentTimeMillis()
 
         if (!sent) {
+            if (!allowWhilePaused && isPaused()) return SendOutcome.FAILED
             val queued = withContext(Dispatchers.IO) {
                 outboxFlushMutex.withLock {
                     val latest = settingsStore.settings.value
                     revision == sessionRevision &&
                         !quietBlocksSync(latest) &&
+                        (allowWhilePaused || !isPaused()) &&
                         ClipCascadeFilter.stillAllowsText(snapshot, latest, text) &&
-                        outboxDb.enqueue(owner, text)
+                        ensureOutboxDb().enqueue(owner, text)
                 }
             }
             if (queued && revision == sessionRevision) {
@@ -898,20 +959,22 @@ object ClipCascadeManager {
                     ClipCascadeLogCategory.SYNC,
                     "Queued text in offline outbox (${bytes}B)"
                 )
-                if (p2sClient.connectionState.value == ClipCascadeConnectionState.CONNECTED &&
+                if (settingsStore.settings.value.autoUpload &&
+                    p2sClient.connectionState.value == ClipCascadeConnectionState.CONNECTED &&
                     (!settingsStore.settings.value.e2eeEnabled || derivedAesKey != null)
                 ) {
                     flushOfflineOutbox()
                 }
+                return SendOutcome.QUEUED
             }
-            return false
+            return SendOutcome.FAILED
         }
 
         ClipCascadeDiagnosticLogger.log(
             ClipCascadeLogCategory.SYNC,
             "↑ Sent text (${bytes}B)${if (settingsStore.settings.value.e2eeEnabled) " · E2EE" else ""}"
         )
-        return true
+        return SendOutcome.SENT
     }
 
     private fun isSendContextCurrent(revision: Long, original: ClipCascadeSettings): Boolean {
@@ -961,7 +1024,8 @@ object ClipCascadeManager {
     }
 
     private suspend fun flushOfflineOutbox() = outboxFlushMutex.withLock {
-        val expiredCount = withContext(Dispatchers.IO) { outboxDb.purgeExpired(OUTBOX_TTL_MS) }
+        val db = ensureOutboxDb()
+        val expiredCount = withContext(Dispatchers.IO) { db.purgeExpired(OUTBOX_TTL_MS) }
         if (expiredCount > 0) {
             ClipCascadeDiagnosticLogger.log(
                 ClipCascadeLogCategory.WARN,
@@ -970,7 +1034,7 @@ object ClipCascadeManager {
         }
         val revision = sessionRevision
         val owner = ClipCascadeFilter.outboxOwner(settingsStore.settings.value)
-        val pending = withContext(Dispatchers.IO) { outboxDb.getEntries(owner) }
+        val pending = withContext(Dispatchers.IO) { db.getEntries(owner) }
         if (pending.isEmpty()) return@withLock
         var flushed = 0
 
@@ -983,7 +1047,7 @@ object ClipCascadeManager {
             ) break
             if (ClipCascadeFilter.outboxOwner(s) != owner) break
             if (entry.retryCount >= MAX_OUTBOX_RETRIES) {
-                withContext(Dispatchers.IO) { outboxDb.removeEntry(entry.id) }
+                withContext(Dispatchers.IO) { db.removeEntry(entry.id) }
                 ClipCascadeDiagnosticLogger.log(
                     ClipCascadeLogCategory.WARN,
                     "Dropped outbox entry after $MAX_OUTBOX_RETRIES retries"
@@ -991,12 +1055,12 @@ object ClipCascadeManager {
                 continue
             }
             if (entry.content.isBlank()) {
-                withContext(Dispatchers.IO) { outboxDb.removeEntry(entry.id) }
+                withContext(Dispatchers.IO) { db.removeEntry(entry.id) }
                 continue
             }
             val bytes = entry.content.toByteArray(Charsets.UTF_8).size.toLong()
             if (ClipCascadeFilter.outgoingTextError(s, entry.content, checkAutoUpload = false) != null) {
-                withContext(Dispatchers.IO) { outboxDb.removeEntry(entry.id) }
+                withContext(Dispatchers.IO) { db.removeEntry(entry.id) }
                 ClipCascadeDiagnosticLogger.log(
                     ClipCascadeLogCategory.FILTER,
                     "Dropped outbox entry blocked by current policy (${bytes}B)"
@@ -1009,16 +1073,16 @@ object ClipCascadeManager {
             if (sent) {
                 lastPushedHash = ClipCrypto.sha256Hex(entry.content)
                 lastPushedAtMs = System.currentTimeMillis()
-                withContext(Dispatchers.IO) { outboxDb.removeEntry(entry.id) }
+                withContext(Dispatchers.IO) { db.removeEntry(entry.id) }
                 flushed++
             } else {
                 if (!isSendContextCurrent(revision, s)) break
                 if (!ClipCascadeFilter.stillAllowsText(s, settingsStore.settings.value, entry.content)) {
-                    withContext(Dispatchers.IO) { outboxDb.removeEntry(entry.id) }
+                    withContext(Dispatchers.IO) { db.removeEntry(entry.id) }
                     continue
                 }
                 val dropped = withContext(Dispatchers.IO) {
-                    outboxDb.incrementRetryOrDrop(entry.id, MAX_OUTBOX_RETRIES)
+                    db.incrementRetryOrDrop(entry.id, MAX_OUTBOX_RETRIES)
                 }
                 if (dropped) {
                     ClipCascadeDiagnosticLogger.log(
