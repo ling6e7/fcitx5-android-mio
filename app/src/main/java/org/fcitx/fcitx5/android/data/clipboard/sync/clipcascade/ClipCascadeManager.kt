@@ -489,6 +489,32 @@ object ClipCascadeManager {
     fun isPaused(): Boolean =
         initialized.get() && p2sClient.connectionState.value == ClipCascadeConnectionState.PAUSED
 
+    /**
+     * Toggles background auto-upload/auto-receive independently of WebSocket connectivity.
+     * Turning off preserves the active connection so manual push remains available;
+     * turning on also resumes if currently paused or blocked by quiet hours.
+     */
+    fun setAutoSyncEnabled(enabled: Boolean): Boolean {
+        if (!initialized.get() || !isActive()) return false
+        val next = updateSettings(reconnectIfChanged = false) {
+            it.copy(autoUpload = enabled, autoReceive = enabled)
+        }
+        if (enabled) {
+            when {
+                _pausedByQuietHours.value -> resumeFromQuietHoursOverride()
+                p2sClient.connectionState.value == ClipCascadeConnectionState.PAUSED -> reconnectNow()
+                p2sClient.connectionState.value == ClipCascadeConnectionState.CONNECTED -> {
+                    scope.launch {
+                        if (next.autoUpload) {
+                            flushOfflineOutbox()
+                        }
+                    }
+                }
+            }
+        }
+        return enabled
+    }
+
     fun resumeFromQuietHoursOverride() {
         if (!isActive()) return
         quietOverrideActive = true

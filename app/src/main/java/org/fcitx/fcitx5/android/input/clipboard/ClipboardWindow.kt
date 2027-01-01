@@ -27,6 +27,7 @@ import com.google.android.material.snackbar.BaseTransientBottomBar.BaseCallback
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.snackbar.SnackbarContentLayout
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.clipboard.ClipboardManager
@@ -219,7 +220,9 @@ class ClipboardWindow : InputWindow.ExtendedInputWindow<ClipboardWindow>() {
     override fun onCreateView(): View = ui.root
 
     private var promptMenu: PopupMenu? = null
-private var categoryDialog: AlertDialog? = null
+    private var clipCascadePopup: ClipCascadeSyncPopup? = null
+    private var syncStatusJob: Job? = null
+    private var categoryDialog: AlertDialog? = null
 
     private fun reloadEntries() {
         adapterSubmitJob?.cancel()
@@ -414,67 +417,105 @@ private var categoryDialog: AlertDialog? = null
 
     private fun showClipCascadeSyncMenu() {
         promptMenu?.dismiss()
-        val paused = ClipCascadeManager.isPaused()
-        promptMenu = PopupMenu(context, ui.syncButton).apply {
-            menu.item(R.string.clipcascade_menu_push_latest) {
-                performClipCascadeManualPush()
-            }
-            menu.item(R.string.clipcascade_menu_reconnect_now) {
-                ClipCascadeManager.reconnectNow()
-                showStatusSnackbar(context.getString(R.string.clipcascade_reconnecting_toast))
-            }
-            menu.item(
-                if (paused) R.string.clipcascade_menu_resume else R.string.clipcascade_menu_pause
-            ) {
-                val resumed = ClipCascadeManager.togglePauseResume()
+        val existing = clipCascadePopup
+        if (existing != null && existing.isShowing) {
+            existing.dismiss()
+            return
+        }
+        val popup = ClipCascadeSyncPopup(
+            context = context,
+            theme = theme,
+            scope = service.lifecycleScope,
+            onToggleAutoSync = { enabled ->
+                ClipCascadeManager.setAutoSyncEnabled(enabled)
                 showStatusSnackbar(
                     context.getString(
-                        if (resumed) R.string.clipcascade_resumed_toast else R.string.clipcascade_paused_toast
+                        if (enabled) R.string.clipcascade_auto_sync_enabled_toast
+                        else R.string.clipcascade_auto_sync_paused_toast
                     )
                 )
+            },
+            onManualPush = { performClipCascadeManualPush() },
+            onReconnect = {
+                ClipCascadeManager.reconnectNow()
+                showStatusSnackbar(context.getString(R.string.clipcascade_reconnecting_toast))
+            },
+            onOpenSettings = {
+                AppUtil.launchMainToClipboard(context)
+            },
+            onDismissed = {
+                if (clipCascadePopup?.isShowing != true) {
+                    clipCascadePopup = null
+                }
             }
-            setOnDismissListener {
-                if (it === promptMenu) promptMenu = null
+        )
+        clipCascadePopup = popup
+        popup.show(ui.syncButton)
+    }
+
+    private fun observeClipCascadeSyncBadge() {
+        syncStatusJob?.cancel()
+        if (!ClipCascadeManager.isInitialized()) {
+            ui.setSyncStatusIndicator(null)
+            return
+        }
+        syncStatusJob = service.lifecycleScope.launch {
+            combine(
+                ClipCascadeManager.connectionState,
+                ClipCascadeManager.pausedByQuietHours,
+                ClipCascadeManager.settings
+            ) { state, quiet, settings ->
+                ClipCascadeSyncMenuModel.build(
+                    state = state,
+                    pausedByQuietHours = quiet,
+                    settings = settings
+                ).navDotTone
+            }.collect { tone ->
+                ui.setSyncStatusIndicator(ClipCascadeSyncPopup.navDotColor(tone, theme.isDark))
             }
-            show()
         }
     }
 
-    private fun performClipCascadeManualPush() {
+    private suspend fun performClipCascadeManualPush(): Boolean {
         ui.syncButton.isEnabled = false
-        service.lifecycleScope.launch {
-            try {
-                when (val outcome = ClipCascadeManager.pushLatestLocalClip(context)) {
-                    ClipCascadeManager.PushOutcome.Sent -> {
-                        showStatusSnackbar(context.getString(R.string.sync_clipboard_pushed))
-                    }
-                    ClipCascadeManager.PushOutcome.Queued -> {
-                        ClipCascadeManager.reconnectNow()
-                        showStatusSnackbar(context.getString(R.string.clipcascade_queued_for_sync))
-                    }
-                    ClipCascadeManager.PushOutcome.Failed -> {
-                        showStatusSnackbar(context.getString(R.string.clipcascade_push_failed_toast))
-                    }
-                    is ClipCascadeManager.PushOutcome.Blocked -> {
-                        showStatusSnackbar(
-                            context.getString(R.string.clipcascade_blocked_toast, outcome.reason)
-                        )
-                    }
-                    ClipCascadeManager.PushOutcome.Empty -> {
-                        showStatusSnackbar(context.getString(R.string.clipcascade_empty_local_clip))
-                    }
-                    ClipCascadeManager.PushOutcome.NotConfigured -> {
-                        showStatusSnackbar(context.getString(R.string.clipcascade_not_configured))
-                    }
-                    is ClipCascadeManager.PushOutcome.QuietHours -> {
-                        showStatusSnackbar(
-                            context.getString(R.string.clipcascade_quiet_hours_blocked, outcome.endLabel)
-                        )
-                    }
+        return try {
+            when (val outcome = ClipCascadeManager.pushLatestLocalClip(context)) {
+                ClipCascadeManager.PushOutcome.Sent -> {
+                    showStatusSnackbar(context.getString(R.string.sync_clipboard_pushed))
+                    true
                 }
-            } finally {
-                ui.syncButton.isEnabled = true
+                ClipCascadeManager.PushOutcome.Queued -> {
+                    ClipCascadeManager.reconnectNow()
+                    showStatusSnackbar(context.getString(R.string.clipcascade_queued_for_sync))
+                    false
+                }
+                ClipCascadeManager.PushOutcome.Failed -> {
+                    showStatusSnackbar(context.getString(R.string.clipcascade_push_failed_toast))
+                    false
+                }
+                is ClipCascadeManager.PushOutcome.Blocked -> {
+                    showStatusSnackbar(
+                        context.getString(R.string.clipcascade_blocked_toast, outcome.reason)
+                    )
+                    false
+                }
+                ClipCascadeManager.PushOutcome.Empty -> {
+                    showStatusSnackbar(context.getString(R.string.clipcascade_empty_local_clip))
+                    false
+                }
+                ClipCascadeManager.PushOutcome.NotConfigured -> {
+                    showStatusSnackbar(context.getString(R.string.clipcascade_not_configured))
+                    false
+                }
+                is ClipCascadeManager.PushOutcome.QuietHours -> {
+                    showStatusSnackbar(
+                        context.getString(R.string.clipcascade_quiet_hours_blocked, outcome.endLabel)
+                    )
+                    false
+                }
             }
+        } finally {
+            ui.syncButton.isEnabled = true
         }
     }
 
@@ -542,10 +583,13 @@ private var categoryDialog: AlertDialog? = null
         clipboardSingleColumnPref.registerOnChangeListener(clipboardSingleColumnListener)
         val syncEnabled = ClipboardSyncCoordinator.isSyncEnabledForToolbar()
         ui.syncButton.isVisible = syncEnabled
+        syncStatusJob?.cancel()
+        ui.setSyncStatusIndicator(null)
         if (syncEnabled) {
             when (ClipboardSyncCoordinator.currentProtocol()) {
                 ClipboardSyncProtocol.ClipCascade -> {
                     ClipboardSyncCoordinator.onClipboardWindowOpened()
+                    observeClipCascadeSyncBadge()
                 }
                 ClipboardSyncProtocol.SyncClipboard -> {
                     service.lifecycleScope.launch {
@@ -564,6 +608,10 @@ private var categoryDialog: AlertDialog? = null
         clipboardSingleColumnPref.unregisterOnChangeListener(clipboardSingleColumnListener)
         adapter.onDetached()
         adapterSubmitJob?.cancel()
+        syncStatusJob?.cancel()
+        syncStatusJob = null
+        clipCascadePopup?.dismiss()
+        clipCascadePopup = null
         promptMenu?.dismiss()
         categoryDialog?.dismiss()
         snackbarInstance?.dismiss()
